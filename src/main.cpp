@@ -10,8 +10,6 @@
 // Angelet XTS690 - STM32F103C8T6
 // ==================================================
 
-// ---------------- PIN MATRIX ----------------------
-
 // 8 jalur baris bersama
 const uint32_t rowPins[8] = {
     PC13, PC14, PC15, PA0,
@@ -39,12 +37,11 @@ const uint32_t PITCH_PIN = PB1;
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
 
-// PENTING:
-// 36 adalah nilai sementara (MIDI C2).
-// Ubah setelah nada tuts paling kiri dipastikan.
-const uint8_t FIRST_KEY_NOTE = 36;
+// ORG menggunakan penomoran oktaf mulai dari 0.
+// Tuts kiri C5 pada tampilan ORG = MIDI note 60.
+const uint8_t FIRST_KEY_NOTE = 60;
 
-// Tombol panel mengirim CC nomor 20 sampai 83.
+// Tombol panel: CC 20 sampai CC 83
 const uint8_t FIRST_PANEL_CC = 20;
 
 // Debounce tombol
@@ -119,7 +116,6 @@ void sendPitchBend(uint16_t value) {
 // ---------------- SETUP MATRIX --------------------
 
 void setupMatrix() {
-
     // Nonaktifkan JTAG, pertahankan SWD.
     // PA15, PB3, dan PB4 diperlukan untuk matrix.
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
@@ -128,12 +124,10 @@ void setupMatrix() {
         (AFIO->MAPR & ~(0x7UL << 24)) |
         (0x2UL << 24);
 
-    // Semua baris awalnya sebagai input pull-up.
     for (uint8_t r = 0; r < 8; r++) {
         pinMode(rowPins[r], INPUT_PULLUP);
     }
 
-    // Kolom keyboard dan panel.
     for (uint8_t c = 0; c < 8; c++) {
         pinMode(keyColPins[c], INPUT_PULLUP);
         pinMode(panelColPins[c], INPUT_PULLUP);
@@ -143,37 +137,29 @@ void setupMatrix() {
 // ---------------- SCAN KEYBOARD -------------------
 
 void scanKeyboard() {
-
     for (uint8_t r = 0; r < 8; r++) {
-
-        // Aktifkan satu baris.
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
         digitalWrite(rowPins[r], LOW);
 
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
-
             uint8_t keyIndex = (r * 8) + c;
 
-            // Keyboard menggunakan 61 posisi.
+            // Hanya 61 posisi keyboard.
             if (keyIndex >= 61) continue;
 
             bool pressed =
                 (digitalRead(keyColPins[c]) == LOW);
 
             if (pressed == keyState[r][c]) {
-
                 keyDebounce[r][c] = 0;
-
             } else {
-
                 if (keyDebounce[r][c] < DEBOUNCE_LIMIT) {
                     keyDebounce[r][c]++;
                 }
 
                 if (keyDebounce[r][c] >= DEBOUNCE_LIMIT) {
-
                     keyState[r][c] = pressed;
                     keyDebounce[r][c] = 0;
 
@@ -189,7 +175,6 @@ void scanKeyboard() {
             }
         }
 
-        // Lepaskan baris sebelum pindah.
         pinMode(rowPins[r], INPUT_PULLUP);
     }
 }
@@ -197,31 +182,24 @@ void scanKeyboard() {
 // ---------------- SCAN TOMBOL PANEL ----------------
 
 void scanPanelButtons() {
-
     for (uint8_t r = 0; r < 8; r++) {
-
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
         digitalWrite(rowPins[r], LOW);
 
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
-
             bool pressed =
                 (digitalRead(panelColPins[c]) == LOW);
 
             if (pressed == panelState[r][c]) {
-
                 panelDebounce[r][c] = 0;
-
             } else {
-
                 if (panelDebounce[r][c] < DEBOUNCE_LIMIT) {
                     panelDebounce[r][c]++;
                 }
 
                 if (panelDebounce[r][c] >= DEBOUNCE_LIMIT) {
-
                     panelState[r][c] = pressed;
                     panelDebounce[r][c] = 0;
 
@@ -244,14 +222,11 @@ void scanPanelButtons() {
 // ---------------- PITCH-BEND -----------------------
 
 void scanPitchBend() {
-
     uint16_t raw = analogRead(PITCH_PIN);
 
-    // ADC STM32 12-bit: 0 sampai 4095.
     uint16_t pitchValue =
         map(raw, 0, 4095, 0, 16383);
 
-    // Kirim jika perubahan cukup besar.
     if (lastPitchValue == 0xFFFF ||
         abs((int)pitchValue - (int)lastPitchValue) > 3) {
 
@@ -263,25 +238,18 @@ void scanPitchBend() {
 // ---------------- SETUP UTAMA ---------------------
 
 void setup() {
-
-    // LED indikator USB.
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
-    // Joystick X sebagai input analog.
     pinMode(PITCH_PIN, INPUT_ANALOG);
     analogReadResolution(12);
 
-    // Inisialisasi MIDI USB.
     MidiUSB.available();
 
-    // Siapkan matrix keyboard dan panel.
     setupMatrix();
 
-    // Mulai USB.
     USB_Begin();
 
-    // Tunggu sampai USB terdeteksi.
     while (!USB_Running()) {
         digitalWrite(USB_LED_PIN, LOW);
         delay(5);
@@ -293,27 +261,18 @@ void setup() {
 // ---------------- LOOP UTAMA -----------------------
 
 void loop() {
-
-    // Baca paket MIDI masuk agar endpoint tetap terlayani.
     midiEventPacket_t packet;
 
     do {
         packet = MidiUSB.read();
     } while (packet.header != 0);
 
-    // Pindai seluruh tuts keyboard.
     scanKeyboard();
-
-    // Pindai tombol panel.
     scanPanelButtons();
-
-    // Baca joystick pitch-bend.
     scanPitchBend();
 
-    // Kirim paket MIDI.
     MidiUSB.flush();
 
-    // LED mengikuti status koneksi USB.
     digitalWrite(
         USB_LED_PIN,
         USB_Running() ? HIGH : LOW
