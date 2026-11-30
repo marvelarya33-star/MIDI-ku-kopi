@@ -1,12 +1,15 @@
-name: Build MIDI-ku-Kopi Firmware
+
+name: MIDI-ku-Kopi Firmware Build
 
 on:
   push:
     branches:
       - main
+
   pull_request:
     branches:
       - main
+
   workflow_dispatch:
 
 jobs:
@@ -17,7 +20,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.x"
@@ -27,5 +30,5 @@ jobs:
           python -m pip install --upgrade pip
           pip install platformio
 
-      - name: Build STM32 Firmware
+      - name: Build STM32 firmware
         run: pio run -e bluepill_f103c8
