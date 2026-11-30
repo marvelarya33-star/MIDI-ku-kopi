@@ -1,304 +1,287 @@
-
 #include <Arduino.h>
 #include "USBAPI.h"
 #include "PluggableUSB.h"
 #include "MIDIUSB.h"
 #include <stm32f1xx.h>
 
-// =============================================
-// PIN MATRIX ANGELET XTS690
-// =============================================
+// ============================================
+// MIDI-KU-KOPI
+// Angelet XTS690 - STM32F103C8T6
+// ============================================
 
+// Baris matriks bersama
 const uint32_t rowPins[8] = {
-  PC13, PC14, PC15, PA0,
-  PA1, PA2, PA3, PA4
+    PC13, PC14, PC15, PA0,
+    PA1, PA2, PA3, PA4
 };
 
-const uint32_t keyCols[8] = {
-  PA15, PB3, PB4, PB5,
-  PB6, PB7, PB8, PB9
+// Kolom 61 tuts
+const uint32_t keyColPins[8] = {
+    PA15, PB3, PB4, PB5,
+    PB6, PB7, PB8, PB9
 };
 
-const uint32_t panelCols[8] = {
-  PB12, PB13, PB14, PB15,
-  PA8, PA9, PA10, PB11
+// Kolom tombol panel
+const uint32_t panelColPins[8] = {
+    PB12, PB13, PB14, PB15,
+    PA8, PA9, PA10, PB11
 };
 
-// =============================================
-// PIN TAMBAHAN
-// =============================================
-
-const uint32_t LED_USB = PA7;
+// Indikator dan pitch-bend
+const uint32_t USB_LED_PIN = PA7;
 const uint32_t PITCH_PIN = PB1;
 
-// =============================================
-// MIDI
-// =============================================
+// ============================================
+// PENGATURAN MIDI
+// ============================================
 
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
-const uint8_t DEBOUNCE_LIMIT = 5;
 
+// SEMENTARA: angka 36 belum dikonfirmasi.
+// Jangan anggap pemetaan nada ini final.
+const uint8_t FIRST_KEY_NOTE = 36;
+
+// Tombol panel memakai CC 20 sampai CC 83.
 const uint8_t FIRST_PANEL_CC = 20;
 
-// Nada C1 sampai C6 = MIDI note 24 sampai 84
-const uint8_t keyNotes[61] = {
-  24,25,26,27,28,29,30,31,
-  32,33,34,35,
-  36,37,38,39,40,41,42,43,
-  44,45,47-0,47,
-  48,49,50,51,52,53,54,55,
-  56,57,58,59,
-  60,61,62,63,64,65,66,67,
-  68,69,70,71,
-  72,73,74,75,76,77,78,79,
-  80,81,82,83,84
-};
+const uint8_t DEBOUNCE_LIMIT = 5;
 
-// =============================================
-// STATUS MATRIX DAN DEBOUNCE
-// =============================================
+// ============================================
+// STATUS MATRIX
+// ============================================
 
+uint8_t keyDebounce[8][8] = {};
 bool keyState[8][8] = {};
-bool keyCandidate[8][8] = {};
-uint8_t keyCount[8][8] = {};
 
+uint8_t panelDebounce[8][8] = {};
 bool panelState[8][8] = {};
-bool panelCandidate[8][8] = {};
-uint8_t panelCount[8][8] = {};
 
-// =============================================
-// PITCH BEND
-// =============================================
-
-int lastPitchValue = -1;
-const uint16_t PITCH_DEADBAND = 80;
-
-// =============================================
-// KIRIM MIDI
-// =============================================
-
-void sendMidi(uint8_t header, uint8_t status,
-              uint8_t data1, uint8_t data2) {
-
-  midiEventPacket_t packet = {
-    header, status, data1, data2
-  };
-
-  MidiUSB.sendMIDI(packet);
-  MidiUSB.flush();
-}
+// ============================================
+// PENGIRIMAN MIDI
+// ============================================
 
 void sendNoteOn(uint8_t note) {
-  sendMidi(0x09, 0x90 | MIDI_CHANNEL,
-           note, VELOCITY);
+    midiEventPacket_t packet = {
+        0x09,
+        (uint8_t)(0x90 | MIDI_CHANNEL),
+        note,
+        VELOCITY
+    };
+
+    MidiUSB.sendMIDI(packet);
 }
 
 void sendNoteOff(uint8_t note) {
-  sendMidi(0x08, 0x80 | MIDI_CHANNEL,
-           note, 0);
+    midiEventPacket_t packet = {
+        0x08,
+        (uint8_t)(0x80 | MIDI_CHANNEL),
+        note,
+        0
+    };
+
+    MidiUSB.sendMIDI(packet);
 }
 
-void sendCC(uint8_t cc, uint8_t value) {
-  sendMidi(0x0B, 0xB0 | MIDI_CHANNEL,
-           cc, value);
+void sendControlChange(uint8_t cc, uint8_t value) {
+    midiEventPacket_t packet = {
+        0x0B,
+        (uint8_t)(0xB0 | MIDI_CHANNEL),
+        cc,
+        value
+    };
+
+    MidiUSB.sendMIDI(packet);
 }
 
-void sendPitch(uint16_t value) {
-  value = constrain(value, 0, 16383);
+void sendPitchBend(uint16_t value) {
+    value = constrain(value, 0, 16383);
 
-  sendMidi(
-    0x0E,
-    0xE0 | MIDI_CHANNEL,
-    value & 0x7F,
-    (value >> 7) & 0x7F
-  );
+    midiEventPacket_t packet = {
+        0x0E,
+        (uint8_t)(0xE0 | MIDI_CHANNEL),
+        (uint8_t)(value & 0x7F),
+        (uint8_t)((value >> 7) & 0x7F)
+    };
+
+    MidiUSB.sendMIDI(packet);
 }
 
-// =============================================
-// DEBOUNCE MATRIX
-// =============================================
-
-bool updateDebounce(
-  bool reading,
-  bool &state,
-  bool &candidate,
-  uint8_t &count
-) {
-
-  if (reading != candidate) {
-    candidate = reading;
-    count = 0;
-    return false;
-  }
-
-  if (count < DEBOUNCE_LIMIT) {
-    count++;
-  }
-
-  if (count >= DEBOUNCE_LIMIT &&
-      state != candidate) {
-
-    state = candidate;
-    return true;
-  }
-
-  return false;
-}
-
-// =============================================
-// SETUP MATRIX
-// =============================================
+// ============================================
+// PENGATURAN MATRIKS
+// ============================================
 
 void setupMatrix() {
+    // Nonaktifkan JTAG, pertahankan SWD.
+    // Dibutuhkan untuk PA15, PB3, dan PB4.
+    RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
-  // Nonaktifkan JTAG, pertahankan SWD.
-  // PA15, PB3, PB4 digunakan oleh matriks.
-  RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
+    AFIO->MAPR =
+        (AFIO->MAPR & ~(0x7UL << 24)) |
+        (0x2UL << 24);
 
-  AFIO->MAPR =
-    (AFIO->MAPR & ~(0x7UL << 24)) |
-    (0x2UL << 24);
+    for (uint8_t r = 0; r < 8; r++) {
+        pinMode(rowPins[r], INPUT_PULLUP);
+    }
 
-  for (uint8_t r = 0; r < 8; r++) {
-    pinMode(rowPins[r], INPUT_PULLUP);
-  }
-
-  for (uint8_t c = 0; c < 8; c++) {
-    pinMode(keyCols[c], INPUT_PULLUP);
-    pinMode(panelCols[c], INPUT_PULLUP);
-  }
+    for (uint8_t c = 0; c < 8; c++) {
+        pinMode(keyColPins[c], INPUT_PULLUP);
+        pinMode(panelColPins[c], INPUT_PULLUP);
+    }
 }
 
-// =============================================
-// SCAN KEYBOARD DAN PANEL
-// =============================================
+// ============================================
+// PEMINDAIAN 61 TUTS
+// ============================================
 
-void scanMatrix() {
+void scanKeyboard() {
+    for (uint8_t r = 0; r < 8; r++) {
+        pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
+        digitalWrite(rowPins[r], LOW);
 
-  for (uint8_t r = 0; r < 8; r++) {
+        delayMicroseconds(100);
 
-    pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
-    digitalWrite(rowPins[r], LOW);
+        for (uint8_t c = 0; c < 8; c++) {
+            uint8_t keyIndex = (r * 8) + c;
 
-    delayMicroseconds(100);
+            // Hanya 61 posisi yang dipakai.
+            if (keyIndex < 61) {
+                bool pressed =
+                    (digitalRead(keyColPins[c]) == LOW);
 
-    // Baca 8 kolom keyboard
-    for (uint8_t c = 0; c < 8; c++) {
+                if (pressed == keyState[r][c]) {
+                    keyDebounce[r][c] = 0;
+                } else {
+                    if (keyDebounce[r][c] < DEBOUNCE_LIMIT) {
+                        keyDebounce[r][c]++;
+                    }
 
-      uint8_t index = r * 8 + c;
+                    if (keyDebounce[r][c] >= DEBOUNCE_LIMIT) {
+                        keyState[r][c] = pressed;
+                        keyDebounce[r][c] = 0;
 
-      if (index >= 61) continue;
+                        uint8_t note =
+                            FIRST_KEY_NOTE + keyIndex;
 
-      bool reading = (digitalRead(keyCols[c]) == LOW);
-
-      if (updateDebounce(
-        reading,
-        keyState[r][c],
-        keyCandidate[r][c],
-        keyCount[r][c]
-      )) {
-
-        if (keyState[r][c]) {
-          sendNoteOn(keyNotes[index]);
-        } else {
-          sendNoteOff(keyNotes[index]);
+                        if (pressed) {
+                            sendNoteOn(note);
+                        } else {
+                            sendNoteOff(note);
+                        }
+                    }
+                }
+            }
         }
-      }
+
+        pinMode(rowPins[r], INPUT_PULLUP);
     }
-
-    // Baca 8 kolom tombol panel
-    for (uint8_t c = 0; c < 8; c++) {
-
-      bool reading = (digitalRead(panelCols[c]) == LOW);
-
-      if (updateDebounce(
-        reading,
-        panelState[r][c],
-        panelCandidate[r][c],
-        panelCount[r][c]
-      )) {
-
-        uint8_t cc = FIRST_PANEL_CC + (r * 8) + c;
-
-        sendCC(cc, panelState[r][c] ? 127 : 0);
-      }
-    }
-
-    pinMode(rowPins[r], INPUT_PULLUP);
-  }
 }
 
-// =============================================
-// PITCH BEND JOYSTICK PB1
-// =============================================
+// ============================================
+// PEMINDAIAN TOMBOL PANEL
+// ============================================
+
+void scanPanelButtons() {
+    for (uint8_t r = 0; r < 8; r++) {
+        pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
+        digitalWrite(rowPins[r], LOW);
+
+        delayMicroseconds(100);
+
+        for (uint8_t c = 0; c < 8; c++) {
+            bool pressed =
+                (digitalRead(panelColPins[c]) == LOW);
+
+            if (pressed == panelState[r][c]) {
+                panelDebounce[r][c] = 0;
+            } else {
+                if (panelDebounce[r][c] < DEBOUNCE_LIMIT) {
+                    panelDebounce[r][c]++;
+                }
+
+                if (panelDebounce[r][c] >= DEBOUNCE_LIMIT) {
+                    panelState[r][c] = pressed;
+                    panelDebounce[r][c] = 0;
+
+                    uint8_t buttonIndex = (r * 8) + c;
+                    uint8_t cc = FIRST_PANEL_CC + buttonIndex;
+
+                    sendControlChange(
+                        cc,
+                        pressed ? 127 : 0
+                    );
+                }
+            }
+        }
+
+        pinMode(rowPins[r], INPUT_PULLUP);
+    }
+}
+
+// ============================================
+// PITCH-BEND JOYSTICK X
+// ============================================
+
+uint16_t lastPitchValue = 0xFFFF;
 
 void scanPitchBend() {
+    uint16_t raw = analogRead(PITCH_PIN);
 
-  int raw = analogRead(PITCH_PIN);
+    // Rentang ADC STM32 12-bit: 0 sampai 4095.
+    uint16_t pitchValue =
+        map(raw, 0, 4095, 0, 16383);
 
-  uint16_t value = map(raw, 0, 4095, 0, 16383);
+    if (lastPitchValue == 0xFFFF ||
+        abs((int)pitchValue - (int)lastPitchValue) > 3) {
 
-  if (lastPitchValue < 0 ||
-      abs((int)value - lastPitchValue) > PITCH_DEADBAND) {
-
-    sendPitch(value);
-    lastPitchValue = value;
-  }
+        sendPitchBend(pitchValue);
+        lastPitchValue = pitchValue;
+    }
 }
 
-// =============================================
+// ============================================
 // SETUP
-// =============================================
+// ============================================
 
 void setup() {
+    pinMode(USB_LED_PIN, OUTPUT);
+    digitalWrite(USB_LED_PIN, LOW);
 
-  pinMode(LED_USB, OUTPUT);
-  digitalWrite(LED_USB, LOW);
+    pinMode(PITCH_PIN, INPUT_ANALOG);
+    analogReadResolution(12);
 
-  pinMode(PITCH_PIN, INPUT_ANALOG);
-  analogReadResolution(12);
+    MidiUSB.available();
 
-  setupMatrix();
+    setupMatrix();
 
-  MidiUSB.available();
+    // Inisialisasi USB-MIDI yang sudah berhasil.
+    USB_Begin();
 
-  // Inisialisasi USB yang sudah digunakan
-  // pada firmware sebelumnya
-  USB_Begin();
+    while (!USB_Running()) {
+        digitalWrite(USB_LED_PIN, LOW);
+        delay(5);
+    }
 
-  while (!USB_Running()) {
-    digitalWrite(LED_USB, LOW);
-    delay(5);
-  }
-
-  digitalWrite(LED_USB, HIGH);
+    // LED menyala ketika USB sudah terdeteksi.
+    digitalWrite(USB_LED_PIN, HIGH);
 }
 
-// =============================================
+// ============================================
 // LOOP
-// =============================================
+// ============================================
 
 void loop() {
+    midiEventPacket_t packet;
 
-  bool connected = USB_Running();
+    do {
+        packet = MidiUSB.read();
+    } while (packet.header != 0);
 
-  digitalWrite(LED_USB, connected ? HIGH : LOW);
+    scanKeyboard();
+    scanPanelButtons();
+    scanPitchBend();
 
-  if (!connected) {
-    delay(5);
-    return;
-  }
+    MidiUSB.flush();
 
-  // Kosongkan paket MIDI masuk
-  midiEventPacket_t packet;
-
-  do {
-    packet = MidiUSB.read();
-  } while (packet.header != 0);
-
-  scanMatrix();
-  scanPitchBend();
-
-  delay(1);
+    delay(1);
 }
