@@ -1,4 +1,3 @@
-
 #include <Arduino.h>
 #include "USBAPI.h"
 #include "PluggableUSB.h"
@@ -37,9 +36,8 @@ const uint32_t PITCH_PIN = PB1;
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
 
-// ORG menggunakan penomoran oktaf mulai dari 0.
-// Tuts kiri C5 pada tampilan ORG = MIDI note 60.
-const uint8_t FIRST_KEY_NOTE = 60;
+// Nada awal mengikuti My-angelet-
+const uint8_t FIRST_KEY_NOTE = 36;
 
 // Tombol panel: CC 20 sampai CC 83
 const uint8_t FIRST_PANEL_CC = 20;
