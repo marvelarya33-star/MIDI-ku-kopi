@@ -1,3 +1,4 @@
+
 #include <Arduino.h>
 #include "USBAPI.h"
 #include "PluggableUSB.h"
@@ -27,10 +28,10 @@ const uint32_t panelColPins[8] = {
     PA8, PA9, PA10, PB11
 };
 
-// LED USB dan dua sumbu joystick
+// LED USB dan joystick KY-023
 const uint32_t USB_LED_PIN = PA7;
-const uint32_t PITCH_X_PIN = PB1; // Kabel hijau VRx
-const uint32_t PITCH_Y_PIN = PB0; // Kabel kuning VRy
+const uint32_t PITCH_X_PIN = PB1; // Hijau - VRx
+const uint32_t PITCH_Y_PIN = PB0; // Kuning - VRy
 
 // ---------------- PENGATURAN MIDI -----------------
 
@@ -41,9 +42,9 @@ const uint8_t FIRST_KEY_NOTE = 36;
 const uint8_t FIRST_PANEL_CC = 20;
 const uint8_t DEBOUNCE_LIMIT = 5;
 
-// Pengaturan pitch bend
-const uint16_t PITCH_DEADZONE = 70;
-const uint16_t PITCH_MAX_RANGE = 1800;
+// Pengaturan joystick
+const int32_t PITCH_DEADZONE = 70;
+const int32_t PITCH_MAX_ADC = 4095;
 
 // ---------------- STATUS TOMBOL -------------------
 
@@ -121,8 +122,7 @@ void calibratePitchBend() {
     uint32_t totalX = 0;
     uint32_t totalY = 0;
 
-    // Joystick harus dilepas dan berada di tengah
-    delay(300);
+    delay(500);
 
     for (uint8_t i = 0; i < 64; i++) {
         totalX += analogRead(PITCH_X_PIN);
@@ -242,67 +242,68 @@ void scanPanelButtons() {
 
 // ---------------- PITCH-BEND DUA SUMBU --------------
 
+int32_t calculateAxisBend(
+    int32_t raw,
+    int32_t center
+) {
+    int32_t delta = raw - center;
+
+    if (abs(delta) <= PITCH_DEADZONE) {
+        return 0;
+    }
+
+    int32_t range;
+
+    if (delta > 0) {
+        range = PITCH_MAX_ADC - center;
+    } else {
+        range = center;
+    }
+
+    int32_t usableRange = range - PITCH_DEADZONE;
+
+    if (usableRange < 1) return 0;
+
+    int32_t adjusted =
+        abs(delta) - PITCH_DEADZONE;
+
+    adjusted = constrain(
+        adjusted, 0, usableRange
+    );
+
+    int32_t bend =
+        adjusted * 8191 / usableRange;
+
+    return (delta > 0) ? bend : -bend;
+}
+
 void scanPitchBend() {
     int32_t rawX = analogRead(PITCH_X_PIN);
     int32_t rawY = analogRead(PITCH_Y_PIN);
 
-    int32_t deltaX = rawX - pitchCenterX;
-    int32_t deltaY = rawY - pitchCenterY;
+    int32_t bendX =
+        calculateAxisBend(rawX, pitchCenterX);
 
-    // Pilih sumbu dengan gerakan paling besar.
-    // Cara ini mencegah gerakan diagonal saling meniadakan.
-    int32_t delta;
+    int32_t bendY =
+        calculateAxisBend(rawY, pitchCenterY);
 
-    if (abs(deltaX) >= abs(deltaY)) {
-        delta = deltaX;
+    // Pilih sumbu dengan perubahan terbesar.
+    // Gerakan diagonal tetap terbaca.
+    int32_t bend;
+
+    if (abs(bendX) >= abs(bendY)) {
+        bend = bendX;
     } else {
-        delta = deltaY;
+        bend = bendY;
     }
 
-    int32_t targetPitch = 8192;
+    int32_t targetPitch = 8192 + bend;
 
-    if (abs(delta) > PITCH_DEADZONE) {
-        int32_t range;
+    targetPitch = constrain(
+        targetPitch, 0, 16383
+    );
 
-        if (delta > 0) {
-            range = 4095 - (
-                abs(deltaX) >= abs(deltaY)
-                ? pitchCenterX : pitchCenterY
-            );
-        } else {
-            range = (
-                abs(deltaX) >= abs(deltaY)
-                ? pitchCenterX : pitchCenterY
-            );
-        }
-
-        if (range < 1) range = 1;
-
-        int32_t adjusted =
-            abs(delta) - PITCH_DEADZONE;
-
-        int32_t usableRange =
-            range - PITCH_DEADZONE;
-
-        if (usableRange < 1) usableRange = 1;
-
-        adjusted = constrain(
-            adjusted, 0, usableRange
-        );
-
-        int32_t bend =
-            adjusted * 8191 / usableRange;
-
-        if (delta > 0) {
-            targetPitch = 8192 + bend;
-        } else {
-            targetPitch = 8192 - bend;
-        }
-    }
-
-    targetPitch = constrain(targetPitch, 0, 16383);
-
-    // Penyaringan agar pembacaan lebih halus
+    // Filter gerakan joystick
     filteredPitch =
         (filteredPitch * 3 + targetPitch) / 4;
 
@@ -329,7 +330,7 @@ void setup() {
 
     setupMatrix();
 
-    // Kalibrasi saat joystick diam di tengah
+    // Joystick harus berada di tengah
     calibratePitchBend();
 
     MidiUSB.available();
