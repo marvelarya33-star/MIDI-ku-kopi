@@ -1,4 +1,3 @@
-
 #include <Arduino.h>
 #include "USBAPI.h"
 #include "PluggableUSB.h"
@@ -46,10 +45,11 @@ const uint8_t DEBOUNCE_LIMIT = 5;
 // ---------------- PITCH BEND ----------------------
 
 const uint16_t PITCH_CENTER = 8192;
-const float DEADZONE = 0.10f;
-const float FILTER_AMOUNT = 0.25f;
+const float DEADZONE = 0.06f;
+const float FILTER_AMOUNT = 0.12f;
 
-// Ubah tanda ini jika arah fisik terbalik.
+// Arah: kanan dan atas = positif; kiri dan bawah = negatif.
+// Jika arah salah setelah diuji, ubah tanda sumbu yang bersangkutan.
 const float X_DIRECTION = 1.0f;
 const float Y_DIRECTION = -1.0f;
 
@@ -232,15 +232,17 @@ void calibratePitchBend() {
     uint32_t totalX = 0;
     uint32_t totalY = 0;
 
-    // Tuas wajib di tengah saat STM32 dinyalakan.
-    for (uint8_t i = 0; i < 64; i++) {
+    // Tuas wajib di posisi tengah saat STM32 dinyalakan.
+    delay(300);
+
+    for (uint16_t i = 0; i < 128; i++) {
         totalX += analogRead(PITCH_X_PIN);
         totalY += analogRead(PITCH_Y_PIN);
         delay(3);
     }
 
-    centerX = totalX / 64;
-    centerY = totalY / 64;
+    centerX = totalX / 128;
+    centerY = totalY / 128;
 
     filteredX = 0.0f;
     filteredY = 0.0f;
@@ -251,7 +253,6 @@ void calibratePitchBend() {
 
 float normalizeAxis(int raw, int center) {
     int difference = raw - center;
-
     float range;
 
     if (difference >= 0) {
@@ -279,27 +280,28 @@ void scanPitchBend() {
     float x = normalizeAxis(rawX, centerX) * X_DIRECTION;
     float y = normalizeAxis(rawY, centerY) * Y_DIRECTION;
 
-    // Atas dan kanan positif.
-    // Bawah dan kiri negatif.
-    // Gerakan diagonal menggabungkan kedua sumbu.
     filteredX += (x - filteredX) * FILTER_AMOUNT;
     filteredY += (y - filteredY) * FILTER_AMOUNT;
 
-    float combined = (filteredX + filteredY) * 0.5f;
+    // Gunakan sumbu yang gerakannya paling besar.
+    // Dengan demikian satu arah penuh tidak dibagi dua.
+    float combined;
+
+    if (fabsf(filteredX) >= fabsf(filteredY)) {
+        combined = filteredX;
+    } else {
+        combined = filteredY;
+    }
 
     if (combined > 1.0f) combined = 1.0f;
     if (combined < -1.0f) combined = -1.0f;
 
     if (fabsf(combined) < DEADZONE) {
         combined = 0.0f;
+    } else if (combined > 0.0f) {
+        combined = (combined - DEADZONE) / (1.0f - DEADZONE);
     } else {
-        if (combined > 0.0f) {
-            combined =
-                (combined - DEADZONE) / (1.0f - DEADZONE);
-        } else {
-            combined =
-                (combined + DEADZONE) / (1.0f - DEADZONE);
-        }
+        combined = (combined + DEADZONE) / (1.0f - DEADZONE);
     }
 
     int pitchValue =
