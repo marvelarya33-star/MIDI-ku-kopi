@@ -27,23 +27,23 @@ const uint32_t panelColPins[8] = {
     PA8, PA9, PA10, PB11
 };
 
-// LED USB dan joystick pitch-bend
+// LED USB dan dua sumbu joystick
 const uint32_t USB_LED_PIN = PA7;
-const uint32_t PITCH_PIN = PB1;
+const uint32_t PITCH_X_PIN = PB1; // Kabel hijau VRx
+const uint32_t PITCH_Y_PIN = PB0; // Kabel kuning VRy
 
 // ---------------- PENGATURAN MIDI -----------------
 
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
 
-// Nada awal mengikuti My-angelet-
 const uint8_t FIRST_KEY_NOTE = 36;
-
-// Tombol panel: CC 20 sampai CC 83
 const uint8_t FIRST_PANEL_CC = 20;
-
-// Debounce tombol
 const uint8_t DEBOUNCE_LIMIT = 5;
+
+// Pengaturan pitch bend
+const uint16_t PITCH_DEADZONE = 70;
+const uint16_t PITCH_MAX_RANGE = 1800;
 
 // ---------------- STATUS TOMBOL -------------------
 
@@ -55,6 +55,10 @@ bool panelState[8][8] = {};
 
 // ---------------- STATUS PITCH-BEND ---------------
 
+int32_t pitchCenterX = 2048;
+int32_t pitchCenterY = 2048;
+
+int32_t filteredPitch = 8192;
 uint16_t lastPitchValue = 0xFFFF;
 
 // ---------------- FUNGSI MIDI ---------------------
@@ -111,11 +115,31 @@ void sendPitchBend(uint16_t value) {
     MidiUSB.sendMIDI(packet);
 }
 
+// ---------------- KALIBRASI JOYSTICK ----------------
+
+void calibratePitchBend() {
+    uint32_t totalX = 0;
+    uint32_t totalY = 0;
+
+    // Joystick harus dilepas dan berada di tengah
+    delay(300);
+
+    for (uint8_t i = 0; i < 64; i++) {
+        totalX += analogRead(PITCH_X_PIN);
+        totalY += analogRead(PITCH_Y_PIN);
+        delay(5);
+    }
+
+    pitchCenterX = totalX / 64;
+    pitchCenterY = totalY / 64;
+
+    filteredPitch = 8192;
+    lastPitchValue = 0xFFFF;
+}
+
 // ---------------- SETUP MATRIX --------------------
 
 void setupMatrix() {
-    // Nonaktifkan JTAG, pertahankan SWD.
-    // PA15, PB3, dan PB4 diperlukan untuk matrix.
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
     AFIO->MAPR =
@@ -144,7 +168,6 @@ void scanKeyboard() {
         for (uint8_t c = 0; c < 8; c++) {
             uint8_t keyIndex = (r * 8) + c;
 
-            // Hanya 61 posisi keyboard.
             if (keyIndex >= 61) continue;
 
             bool pressed =
@@ -217,13 +240,73 @@ void scanPanelButtons() {
     }
 }
 
-// ---------------- PITCH-BEND -----------------------
+// ---------------- PITCH-BEND DUA SUMBU --------------
 
 void scanPitchBend() {
-    uint16_t raw = analogRead(PITCH_PIN);
+    int32_t rawX = analogRead(PITCH_X_PIN);
+    int32_t rawY = analogRead(PITCH_Y_PIN);
 
-    uint16_t pitchValue =
-        map(raw, 0, 4095, 0, 16383);
+    int32_t deltaX = rawX - pitchCenterX;
+    int32_t deltaY = rawY - pitchCenterY;
+
+    // Pilih sumbu dengan gerakan paling besar.
+    // Cara ini mencegah gerakan diagonal saling meniadakan.
+    int32_t delta;
+
+    if (abs(deltaX) >= abs(deltaY)) {
+        delta = deltaX;
+    } else {
+        delta = deltaY;
+    }
+
+    int32_t targetPitch = 8192;
+
+    if (abs(delta) > PITCH_DEADZONE) {
+        int32_t range;
+
+        if (delta > 0) {
+            range = 4095 - (
+                abs(deltaX) >= abs(deltaY)
+                ? pitchCenterX : pitchCenterY
+            );
+        } else {
+            range = (
+                abs(deltaX) >= abs(deltaY)
+                ? pitchCenterX : pitchCenterY
+            );
+        }
+
+        if (range < 1) range = 1;
+
+        int32_t adjusted =
+            abs(delta) - PITCH_DEADZONE;
+
+        int32_t usableRange =
+            range - PITCH_DEADZONE;
+
+        if (usableRange < 1) usableRange = 1;
+
+        adjusted = constrain(
+            adjusted, 0, usableRange
+        );
+
+        int32_t bend =
+            adjusted * 8191 / usableRange;
+
+        if (delta > 0) {
+            targetPitch = 8192 + bend;
+        } else {
+            targetPitch = 8192 - bend;
+        }
+    }
+
+    targetPitch = constrain(targetPitch, 0, 16383);
+
+    // Penyaringan agar pembacaan lebih halus
+    filteredPitch =
+        (filteredPitch * 3 + targetPitch) / 4;
+
+    uint16_t pitchValue = filteredPitch;
 
     if (lastPitchValue == 0xFFFF ||
         abs((int)pitchValue - (int)lastPitchValue) > 3) {
@@ -239,12 +322,17 @@ void setup() {
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
-    pinMode(PITCH_PIN, INPUT_ANALOG);
+    pinMode(PITCH_X_PIN, INPUT_ANALOG);
+    pinMode(PITCH_Y_PIN, INPUT_ANALOG);
+
     analogReadResolution(12);
 
-    MidiUSB.available();
-
     setupMatrix();
+
+    // Kalibrasi saat joystick diam di tengah
+    calibratePitchBend();
+
+    MidiUSB.available();
 
     USB_Begin();
 
