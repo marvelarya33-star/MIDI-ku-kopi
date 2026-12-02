@@ -1,3 +1,4 @@
+
 #include <Arduino.h>
 #include "USBAPI.h"
 #include "PluggableUSB.h"
@@ -29,8 +30,8 @@ const uint32_t panelColPins[8] = {
 const uint32_t USB_LED_PIN = PA7;
 
 // Joystick
-const uint32_t PITCH_X_PIN = PB1;  // Hijau
-const uint32_t PITCH_Y_PIN = PB0;  // Kuning
+const uint32_t PITCH_X_PIN = PB1;
+const uint32_t PITCH_Y_PIN = PB0;
 
 // ---------------- MIDI -----------------------------
 
@@ -48,8 +49,6 @@ const uint16_t PITCH_CENTER = 8192;
 const float DEADZONE = 0.06f;
 const float FILTER_AMOUNT = 0.12f;
 
-// Arah: kanan dan atas = positif; kiri dan bawah = negatif.
-// Jika arah salah setelah diuji, ubah tanda sumbu yang bersangkutan.
 const float X_DIRECTION = 1.0f;
 const float Y_DIRECTION = -1.0f;
 
@@ -187,6 +186,9 @@ void scanKeyboard() {
 }
 
 // ---------------- PANEL SCAN ----------------------
+// Satu tekanan stabil = satu perintah MIDI.
+// Tidak mengirim CC 0 saat tombol dilepas.
+// ORG24 mengatur perilaku ON/OFF fungsi.
 
 void scanPanelButtons() {
     for (uint8_t r = 0; r < 8; r++) {
@@ -214,10 +216,9 @@ void scanPanelButtons() {
                     uint8_t cc =
                         FIRST_PANEL_CC + buttonIndex;
 
-                    sendControlChange(
-                        cc,
-                        pressed ? 127 : 0
-                    );
+                    if (pressed) {
+                        sendControlChange(cc, 127);
+                    }
                 }
             }
         }
@@ -283,8 +284,6 @@ void scanPitchBend() {
     filteredX += (x - filteredX) * FILTER_AMOUNT;
     filteredY += (y - filteredY) * FILTER_AMOUNT;
 
-    // Gunakan sumbu yang gerakannya paling besar.
-    // Dengan demikian satu arah penuh tidak dibagi dua.
     float combined;
 
     if (fabsf(filteredX) >= fabsf(filteredY)) {
