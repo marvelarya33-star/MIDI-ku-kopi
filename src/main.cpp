@@ -7,10 +7,12 @@
 #include <math.h>
 
 // ==================================================
-// MIDI-ku-kopi
+// MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// 61 KEY + PANEL + USB LED + 2 AXIS PITCH BEND
+// 61 KEY + PANEL + USB LED + DUAL AXIS JOYSTICK
 // ==================================================
+
+// ---------------- KEY MATRIX ----------------------
 
 const uint32_t rowPins[8] = {
     PC13, PC14, PC15, PA0,
@@ -22,18 +24,23 @@ const uint32_t keyColPins[8] = {
     PB6, PB7, PB8, PB9
 };
 
+// ---------------- PANEL MATRIX --------------------
+
 const uint32_t panelColPins[8] = {
     PB12, PB13, PB14, PB15,
     PA8, PA9, PA10, PB11
 };
 
+// ---------------- USB LED -------------------------
+
 const uint32_t USB_LED_PIN = PA7;
 
-// Joystick
-const uint32_t PITCH_X_PIN = PB1;
-const uint32_t PITCH_Y_PIN = PB0;
+// ---------------- JOYSTICK ------------------------
 
-// ---------------- MIDI -----------------------------
+const uint32_t PITCH_X_PIN = PB1;  // HIJAU
+const uint32_t PITCH_Y_PIN = PB0;  // KUNING
+
+// ---------------- MIDI ----------------------------
 
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
@@ -45,14 +52,26 @@ const uint8_t DEBOUNCE_LIMIT = 5;
 
 // ---------------- PITCH BEND ----------------------
 
-const uint16_t PITCH_CENTER = 8192;
-const float DEADZONE = 0.06f;
-const float FILTER_AMOUNT = 0.12f;
+const int PITCH_CENTER = 8192;
+
+const float X_DEADZONE = 0.07f;
+const float Y_DEADZONE = 0.08f;
+
+const float FILTER_AMOUNT = 0.18f;
 
 const float X_DIRECTION = 1.0f;
 const float Y_DIRECTION = -1.0f;
 
-// ---------------- STATUS --------------------------
+// ---------------- MODULATION ----------------------
+
+const uint8_t MODULATION_CC = 1;
+const uint8_t SUSTAIN_CC = 64;
+
+// Sustain hysteresis
+const float SUSTAIN_ON_LEVEL = 0.35f;
+const float SUSTAIN_OFF_LEVEL = 0.22f;
+
+// ---------------- STATUS ---------------------------
 
 uint8_t keyDebounce[8][8] = {};
 bool keyState[8][8] = {};
@@ -66,9 +85,13 @@ uint16_t centerY = 2048;
 float filteredX = 0.0f;
 float filteredY = 0.0f;
 
-uint16_t lastPitchValue = 0xFFFF;
+int lastPitchValue = -1;
+int lastModValue = -1;
+int lastSustainState = -1;
 
-// ---------------- MIDI FUNCTIONS ------------------
+// ==================================================
+// MIDI FUNCTIONS
+// ==================================================
 
 void sendNoteOn(uint8_t note) {
     if (note > 127) return;
@@ -97,8 +120,6 @@ void sendNoteOff(uint8_t note) {
 }
 
 void sendControlChange(uint8_t cc, uint8_t value) {
-    if (cc > 127) return;
-
     midiEventPacket_t packet = {
         0x0B,
         (uint8_t)(0xB0 | MIDI_CHANNEL),
@@ -122,9 +143,12 @@ void sendPitchBend(uint16_t value) {
     MidiUSB.sendMIDI(packet);
 }
 
-// ---------------- MATRIX SETUP --------------------
+// ==================================================
+// MATRIX SETUP
+// ==================================================
 
 void setupMatrix() {
+
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
     AFIO->MAPR =
@@ -141,16 +165,21 @@ void setupMatrix() {
     }
 }
 
-// ---------------- KEYBOARD SCAN -------------------
+// ==================================================
+// KEYBOARD SCAN
+// ==================================================
 
 void scanKeyboard() {
+
     for (uint8_t r = 0; r < 8; r++) {
+
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
         digitalWrite(rowPins[r], LOW);
 
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
+
             uint8_t keyIndex = (r * 8) + c;
 
             if (keyIndex >= 61) continue;
@@ -159,13 +188,17 @@ void scanKeyboard() {
                 (digitalRead(keyColPins[c]) == LOW);
 
             if (pressed == keyState[r][c]) {
+
                 keyDebounce[r][c] = 0;
+
             } else {
+
                 if (keyDebounce[r][c] < DEBOUNCE_LIMIT) {
                     keyDebounce[r][c]++;
                 }
 
                 if (keyDebounce[r][c] >= DEBOUNCE_LIMIT) {
+
                     keyState[r][c] = pressed;
                     keyDebounce[r][c] = 0;
 
@@ -185,34 +218,41 @@ void scanKeyboard() {
     }
 }
 
-// ---------------- PANEL SCAN ----------------------
-// Satu tekanan stabil = satu perintah MIDI.
-// Tidak mengirim CC 0 saat tombol dilepas.
-// ORG24 mengatur perilaku ON/OFF fungsi.
+// ==================================================
+// PANEL BUTTON SCAN
+// ==================================================
 
 void scanPanelButtons() {
+
     for (uint8_t r = 0; r < 8; r++) {
+
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
         digitalWrite(rowPins[r], LOW);
 
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
+
             bool pressed =
                 (digitalRead(panelColPins[c]) == LOW);
 
             if (pressed == panelState[r][c]) {
+
                 panelDebounce[r][c] = 0;
+
             } else {
+
                 if (panelDebounce[r][c] < DEBOUNCE_LIMIT) {
                     panelDebounce[r][c]++;
                 }
 
                 if (panelDebounce[r][c] >= DEBOUNCE_LIMIT) {
+
                     panelState[r][c] = pressed;
                     panelDebounce[r][c] = 0;
 
                     uint8_t buttonIndex = (r * 8) + c;
+
                     uint8_t cc =
                         FIRST_PANEL_CC + buttonIndex;
 
@@ -227,18 +267,23 @@ void scanPanelButtons() {
     }
 }
 
-// ---------------- JOYSTICK CALIBRATION ------------
+// ==================================================
+// JOYSTICK CALIBRATION
+// ==================================================
 
-void calibratePitchBend() {
+void calibrateJoystick() {
+
     uint32_t totalX = 0;
     uint32_t totalY = 0;
 
-    // Tuas wajib di posisi tengah saat STM32 dinyalakan.
-    delay(300);
+    // Joystick wajib dilepas di posisi tengah.
+    delay(500);
 
     for (uint16_t i = 0; i < 128; i++) {
+
         totalX += analogRead(PITCH_X_PIN);
         totalY += analogRead(PITCH_Y_PIN);
+
         delay(3);
     }
 
@@ -247,13 +292,20 @@ void calibratePitchBend() {
 
     filteredX = 0.0f;
     filteredY = 0.0f;
-    lastPitchValue = 0xFFFF;
+
+    lastPitchValue = -1;
+    lastModValue = -1;
+    lastSustainState = -1;
 }
 
-// ---------------- NORMALIZE AXIS ------------------
+// ==================================================
+// NORMALIZE ANALOG AXIS
+// ==================================================
 
 float normalizeAxis(int raw, int center) {
+
     int difference = raw - center;
+
     float range;
 
     if (difference >= 0) {
@@ -272,53 +324,129 @@ float normalizeAxis(int raw, int center) {
     return value;
 }
 
-// ---------------- PITCH BEND SCAN -----------------
+// ==================================================
+// DEADZONE PROCESSING
+// ==================================================
 
-void scanPitchBend() {
+float applyDeadzone(float value, float deadzone) {
+
+    if (fabsf(value) <= deadzone) {
+        return 0.0f;
+    }
+
+    if (value > 0.0f) {
+        return (value - deadzone) / (1.0f - deadzone);
+    }
+
+    return (value + deadzone) / (1.0f - deadzone);
+}
+
+// ==================================================
+// DUAL AXIS JOYSTICK SCAN
+// ==================================================
+
+void scanJoystick() {
+
+    // Read both ADC axes independently.
     int rawX = analogRead(PITCH_X_PIN);
     int rawY = analogRead(PITCH_Y_PIN);
 
-    float x = normalizeAxis(rawX, centerX) * X_DIRECTION;
-    float y = normalizeAxis(rawY, centerY) * Y_DIRECTION;
+    float x =
+        normalizeAxis(rawX, centerX) * X_DIRECTION;
 
-    filteredX += (x - filteredX) * FILTER_AMOUNT;
-    filteredY += (y - filteredY) * FILTER_AMOUNT;
+    float y =
+        normalizeAxis(rawY, centerY) * Y_DIRECTION;
 
-    float combined;
+    // Independent low-pass filters.
+    filteredX +=
+        (x - filteredX) * FILTER_AMOUNT;
 
-    if (fabsf(filteredX) >= fabsf(filteredY)) {
-        combined = filteredX;
-    } else {
-        combined = filteredY;
-    }
+    filteredY +=
+        (y - filteredY) * FILTER_AMOUNT;
 
-    if (combined > 1.0f) combined = 1.0f;
-    if (combined < -1.0f) combined = -1.0f;
+    // Apply separate deadzones.
+    float pitchAxis =
+        applyDeadzone(filteredX, X_DEADZONE);
 
-    if (fabsf(combined) < DEADZONE) {
-        combined = 0.0f;
-    } else if (combined > 0.0f) {
-        combined = (combined - DEADZONE) / (1.0f - DEADZONE);
-    } else {
-        combined = (combined + DEADZONE) / (1.0f - DEADZONE);
-    }
+    float modulationAxis =
+        applyDeadzone(filteredY, Y_DEADZONE);
+
+    // ----------------------------------------------
+    // X AXIS = MIDI PITCH BEND
+    // ----------------------------------------------
 
     int pitchValue =
-        PITCH_CENTER + (int)(combined * 8191.0f);
+        PITCH_CENTER +
+        (int)(pitchAxis * 8191.0f);
 
     pitchValue = constrain(pitchValue, 0, 16383);
 
-    if (lastPitchValue == 0xFFFF ||
-        abs(pitchValue - (int)lastPitchValue) > 8) {
+    if (lastPitchValue < 0 ||
+        abs(pitchValue - lastPitchValue) >= 4) {
 
         sendPitchBend((uint16_t)pitchValue);
+
         lastPitchValue = pitchValue;
+    }
+
+    // ----------------------------------------------
+    // Y AXIS UP = MIDI MODULATION CC 1
+    // ----------------------------------------------
+
+    int modValue = 0;
+
+    if (modulationAxis > 0.0f) {
+
+        modValue =
+            (int)(modulationAxis * 127.0f);
+    }
+
+    modValue = constrain(modValue, 0, 127);
+
+    if (lastModValue < 0 ||
+        abs(modValue - lastModValue) >= 1) {
+
+        sendControlChange(
+            MODULATION_CC,
+            (uint8_t)modValue
+        );
+
+        lastModValue = modValue;
+    }
+
+    // ----------------------------------------------
+    // Y AXIS DOWN = SUSTAIN CC 64
+    // ----------------------------------------------
+
+    int sustainState =
+        (lastSustainState < 0) ? 0 : lastSustainState;
+
+    if (modulationAxis < -SUSTAIN_ON_LEVEL) {
+
+        sustainState = 1;
+
+    } else if (modulationAxis > -SUSTAIN_OFF_LEVEL) {
+
+        sustainState = 0;
+    }
+
+    if (lastSustainState != sustainState) {
+
+        sendControlChange(
+            SUSTAIN_CC,
+            sustainState ? 127 : 0
+        );
+
+        lastSustainState = sustainState;
     }
 }
 
-// ---------------- MAIN SETUP ----------------------
+// ==================================================
+// MAIN SETUP
+// ==================================================
 
 void setup() {
+
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
@@ -327,7 +455,7 @@ void setup() {
     pinMode(PITCH_X_PIN, INPUT_ANALOG);
     pinMode(PITCH_Y_PIN, INPUT_ANALOG);
 
-    calibratePitchBend();
+    calibrateJoystick();
 
     MidiUSB.available();
 
@@ -336,25 +464,33 @@ void setup() {
     USB_Begin();
 
     while (!USB_Running()) {
+
         digitalWrite(USB_LED_PIN, LOW);
+
         delay(5);
     }
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
 
-// ---------------- MAIN LOOP -----------------------
+// ==================================================
+// MAIN LOOP
+// ==================================================
 
 void loop() {
+
     midiEventPacket_t packet;
 
     do {
         packet = MidiUSB.read();
+
     } while (packet.header != 0);
 
     scanKeyboard();
+
     scanPanelButtons();
-    scanPitchBend();
+
+    scanJoystick();
 
     MidiUSB.flush();
 
