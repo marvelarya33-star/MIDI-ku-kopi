@@ -9,7 +9,7 @@
 // ==================================================
 // MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// 61 KEY + PANEL + USB LED + JOYSTICK + POT
+// 61 KEY + PANEL + USB LED + JOYSTICK + VOLUME
 // ==================================================
 
 // ---------------- KEY MATRIX ----------------------
@@ -40,12 +40,10 @@ const uint32_t USB_LED_PIN = PA7;
 const uint32_t PITCH_X_PIN = PB1;
 const uint32_t PITCH_Y_PIN = PB0;
 
-// ---------------- POTENTIOMETER -------------------
+// ---------------- VOLUME --------------------------
 
 const uint32_t POT_PIN = PA5;
-const uint8_t POT_CC = 16;
-
-// false = ADC rendah 0, ADC tinggi 127
+const uint8_t VOLUME_CC = 7;
 const bool POT_INVERT = false;
 
 // ---------------- MIDI ----------------------------
@@ -67,10 +65,15 @@ const float FILTER_AMOUNT = 0.30f;
 // KY-023:
 // Kiri = ADC tinggi
 // Kanan = ADC rendah
+
 const float X_DIRECTION = -1.0f;
 const float Y_DIRECTION = 1.0f;
 
 const uint8_t MODULATION_CC = 1;
+
+// VRx khusus pitch bend.
+// VRy khusus modulation.
+const bool PITCH_ALSO_MODULATES = false;
 
 // ---------------- STATUS --------------------------
 
@@ -91,8 +94,7 @@ int lastPitchValue = -1;
 int lastModValue = -1;
 int lastPotValue = -1;
 
-int potRawMin = 4095;
-int potRawMax = 0;
+bool midiDirty = false;
 
 // ==================================================
 // MIDI FUNCTIONS
@@ -109,6 +111,7 @@ void sendNoteOn(uint8_t note) {
     };
 
     MidiUSB.sendMIDI(packet);
+    midiDirty = true;
 }
 
 void sendNoteOff(uint8_t note) {
@@ -122,6 +125,7 @@ void sendNoteOff(uint8_t note) {
     };
 
     MidiUSB.sendMIDI(packet);
+    midiDirty = true;
 }
 
 void sendControlChange(uint8_t cc, uint8_t value) {
@@ -133,6 +137,7 @@ void sendControlChange(uint8_t cc, uint8_t value) {
     };
 
     MidiUSB.sendMIDI(packet);
+    midiDirty = true;
 }
 
 void sendPitchBend(uint16_t value) {
@@ -146,6 +151,7 @@ void sendPitchBend(uint16_t value) {
     };
 
     MidiUSB.sendMIDI(packet);
+    midiDirty = true;
 }
 
 // ==================================================
@@ -184,7 +190,8 @@ void scanKeyboard() {
             uint8_t keyIndex = (r * 8) + c;
             if (keyIndex >= 61) continue;
 
-            bool pressed = (digitalRead(keyColPins[c]) == LOW);
+            bool pressed =
+                (digitalRead(keyColPins[c]) == LOW);
 
             if (pressed == keyState[r][c]) {
                 keyDebounce[r][c] = 0;
@@ -220,7 +227,8 @@ void scanPanelButtons() {
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
-            bool pressed = (digitalRead(panelColPins[c]) == LOW);
+            bool pressed =
+                (digitalRead(panelColPins[c]) == LOW);
 
             if (pressed == panelState[r][c]) {
                 panelDebounce[r][c] = 0;
@@ -236,9 +244,11 @@ void scanPanelButtons() {
                     uint8_t buttonIndex = (r * 8) + c;
                     uint8_t cc = FIRST_PANEL_CC + buttonIndex;
 
-                    if (pressed) {
-                        sendControlChange(cc, 127);
-                    }
+                    // Tekan = 127, lepas = 0.
+                    sendControlChange(
+                        cc,
+                        pressed ? 127 : 0
+                    );
                 }
             }
         }
@@ -298,7 +308,8 @@ float normalizeAxis(int raw, int center) {
     if (difference < 0) {
         if (center < 100) return 0.0f;
 
-        float value = (float)difference / (float)center;
+        float value =
+            (float)difference / (float)center;
 
         if (value < -1.0f) value = -1.0f;
 
@@ -309,7 +320,8 @@ float normalizeAxis(int raw, int center) {
 
     if (positiveRange < 100) return 0.0f;
 
-    float value = (float)difference / (float)positiveRange;
+    float value =
+        (float)difference / (float)positiveRange;
 
     if (value > 1.0f) value = 1.0f;
 
@@ -342,23 +354,28 @@ void scanJoystick() {
     filteredX += (x - filteredX) * FILTER_AMOUNT;
     filteredY += (y - filteredY) * FILTER_AMOUNT;
 
-    float pitchAxis = applyDeadzone(filteredX, X_DEADZONE);
-    float modAxis = applyDeadzone(filteredY, Y_DEADZONE);
+    float pitchAxis =
+        applyDeadzone(filteredX, X_DEADZONE);
+
+    float modAxis =
+        applyDeadzone(filteredY, Y_DEADZONE);
 
     // -------- PITCH BEND --------
 
     int pitchValue;
 
     if (pitchAxis >= 0.0f) {
-        pitchValue = 8192 + (int)(pitchAxis * 8191.0f);
+        pitchValue =
+            8192 + (int)(pitchAxis * 8191.0f);
     } else {
-        pitchValue = 8192 + (int)(pitchAxis * 8192.0f);
+        pitchValue =
+            8192 + (int)(pitchAxis * 8192.0f);
     }
 
     pitchValue = constrain(pitchValue, 0, 16383);
 
     if (lastPitchValue < 0 ||
-        abs(pitchValue - lastPitchValue) >= 1) {
+        abs(pitchValue - lastPitchValue) >= 2) {
 
         sendPitchBend((uint16_t)pitchValue);
         lastPitchValue = pitchValue;
@@ -366,48 +383,48 @@ void scanJoystick() {
 
     // -------- MODULATION CC1 --------
 
-    int modValue = 0;
+    float modLevel =
+        (modAxis > 0.0f) ? modAxis : 0.0f;
 
-    if (modAxis > 0.0f) {
-        modValue = (int)(modAxis * 127.0f);
+    if (PITCH_ALSO_MODULATES) {
+        float pitchMod = fabsf(pitchAxis);
+
+        if (pitchMod > modLevel) {
+            modLevel = pitchMod;
+        }
     }
 
-    modValue = constrain(modValue, 0, 127);
+    int modValue = constrain(
+        (int)(modLevel * 127.0f + 0.5f),
+        0,
+        127
+    );
 
     if (lastModValue < 0 ||
         abs(modValue - lastModValue) >= 1) {
 
-        sendControlChange(MODULATION_CC, (uint8_t)modValue);
+        sendControlChange(
+            MODULATION_CC,
+            (uint8_t)modValue
+        );
+
         lastModValue = modValue;
     }
 }
 
 // ==================================================
-// POTENTIOMETER SCAN
-// PA5 -> CC16
+// VOLUME SCAN
+// PA5 -> CC7
 // ==================================================
 
 void scanPotentiometer() {
     int raw = readAnalogAverage(POT_PIN, 8);
 
-    // Pelajari batas minimum dan maksimum aktual.
-    if (raw < potRawMin) {
-        potRawMin = raw;
-    }
+    filteredPot +=
+        ((float)raw - filteredPot) * 0.30f;
 
-    if (raw > potRawMax) {
-        potRawMax = raw;
-    }
-
-    filteredPot += ((float)raw - filteredPot) * 0.30f;
-
-    int potRange = potRawMax - potRawMin;
-
-    if (potRange < 80) return;
-
-    float normalized =
-        (filteredPot - (float)potRawMin) /
-        (float)potRange;
+    // Pemetaan ADC 0-4095 ke MIDI 0-127.
+    float normalized = filteredPot / 4095.0f;
 
     normalized = constrain(normalized, 0.0f, 1.0f);
 
@@ -415,15 +432,21 @@ void scanPotentiometer() {
         normalized = 1.0f - normalized;
     }
 
-    int potValue = (int)(normalized * 127.0f + 0.5f);
-
-    potValue = constrain(potValue, 0, 127);
+    int volumeValue = constrain(
+        (int)(normalized * 127.0f + 0.5f),
+        0,
+        127
+    );
 
     if (lastPotValue < 0 ||
-        abs(potValue - lastPotValue) >= 1) {
+        abs(volumeValue - lastPotValue) >= 1) {
 
-        sendControlChange(POT_CC, (uint8_t)potValue);
-        lastPotValue = potValue;
+        sendControlChange(
+            VOLUME_CC,
+            (uint8_t)volumeValue
+        );
+
+        lastPotValue = volumeValue;
     }
 }
 
@@ -435,7 +458,6 @@ void setup() {
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
-    // Pertahankan inisialisasi USB MIDI.
     MidiUSB.available();
     USB_Begin();
 
@@ -455,10 +477,10 @@ void setup() {
     calibrateJoystick();
 
     int initialPot = readAnalogAverage(POT_PIN, 16);
-
     filteredPot = (float)initialPot;
-    potRawMin = initialPot;
-    potRawMax = initialPot;
+    lastPotValue = -1;
+
+    midiDirty = false;
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
@@ -480,7 +502,10 @@ void loop() {
     scanJoystick();
     scanPotentiometer();
 
-    MidiUSB.flush();
+    if (midiDirty) {
+        MidiUSB.flush();
+        midiDirty = false;
+    }
 
     digitalWrite(
         USB_LED_PIN,
