@@ -7,7 +7,8 @@
 #include <math.h>
 
 // ==================================================
-// MIDI-ku-Kopi - Angelet XTS690 / STM32F103C8T6
+// MIDI-ku-Kopi
+// Angelet XTS690 - STM32F103C8T6
 // 61 KEY + PANEL + USB LED + JOYSTICK + POT
 // ==================================================
 
@@ -36,16 +37,16 @@ const uint32_t USB_LED_PIN = PA7;
 
 // ---------------- JOYSTICK ------------------------
 
-const uint32_t PITCH_X_PIN = PB1;  // HIJAU: kiri-kanan Pitch Bend
-const uint32_t PITCH_Y_PIN = PB0;  // KUNING: atas Modulation, bawah Sustain
+const uint32_t PITCH_X_PIN = PB1;
+const uint32_t PITCH_Y_PIN = PB0;
 
 // ---------------- POTENTIOMETER -------------------
 
-const uint32_t POT_PIN = PA5;      // Kaki tengah potensio
+const uint32_t POT_PIN = PA5;
 const uint8_t POT_CC = 16;
 
-// Arah potensio dibalik berdasarkan gejala pengujian sebelumnya.
-const bool POT_INVERT = true;
+// false = ADC rendah 0, ADC tinggi 127
+const bool POT_INVERT = false;
 
 // ---------------- MIDI ----------------------------
 
@@ -59,21 +60,17 @@ const uint8_t DEBOUNCE_LIMIT = 5;
 
 // ---------------- JOYSTICK SETTINGS ----------------
 
-const float X_DEADZONE = 0.055f;
-const float Y_DEADZONE = 0.12f;
-const float FILTER_AMOUNT = 0.22f;
+const float X_DEADZONE = 0.035f;
+const float Y_DEADZONE = 0.10f;
+const float FILTER_AMOUNT = 0.30f;
 
 // KY-023:
-// Kiri = nilai ADC X tinggi, kanan = nilai ADC X rendah.
-// Atas = nilai ADC Y tinggi.
+// Kiri = ADC tinggi
+// Kanan = ADC rendah
 const float X_DIRECTION = -1.0f;
 const float Y_DIRECTION = 1.0f;
 
-const float SUSTAIN_ON_LEVEL = 0.55f;
-const float SUSTAIN_OFF_LEVEL = 0.30f;
-
 const uint8_t MODULATION_CC = 1;
-const uint8_t SUSTAIN_CC = 64;
 
 // ---------------- STATUS --------------------------
 
@@ -92,10 +89,8 @@ float filteredPot = 0.0f;
 
 int lastPitchValue = -1;
 int lastModValue = -1;
-int lastSustainState = -1;
 int lastPotValue = -1;
 
-// Batas ADC potensio dipelajari dari gerakan fisik minimum-maksimum.
 int potRawMin = 4095;
 int potRawMax = 0;
 
@@ -241,7 +236,9 @@ void scanPanelButtons() {
                     uint8_t buttonIndex = (r * 8) + c;
                     uint8_t cc = FIRST_PANEL_CC + buttonIndex;
 
-                    if (pressed) sendControlChange(cc, 127);
+                    if (pressed) {
+                        sendControlChange(cc, 127);
+                    }
                 }
             }
         }
@@ -254,7 +251,7 @@ void scanPanelButtons() {
 // ANALOG HELPERS
 // ==================================================
 
-int readAnalogAverage(uint32_t pin, uint8_t samples = 4) {
+int readAnalogAverage(uint32_t pin, uint8_t samples = 8) {
     uint32_t total = 0;
 
     for (uint8_t i = 0; i < samples; i++) {
@@ -272,28 +269,28 @@ void calibrateJoystick() {
     uint32_t totalX = 0;
     uint32_t totalY = 0;
 
-    // Joystick harus berada di tengah saat keyboard dinyalakan.
-    delay(700);
+    // Joystick harus berada di tengah.
+    delay(1000);
 
-    for (uint16_t i = 0; i < 160; i++) {
+    for (uint16_t i = 0; i < 200; i++) {
         totalX += analogRead(PITCH_X_PIN);
         totalY += analogRead(PITCH_Y_PIN);
         delay(3);
     }
 
-    centerX = totalX / 160;
-    centerY = totalY / 160;
+    centerX = totalX / 200;
+    centerY = totalY / 200;
 
     filteredX = 0.0f;
     filteredY = 0.0f;
 
     lastPitchValue = -1;
     lastModValue = -1;
-    lastSustainState = -1;
 }
 
-// Normalisasi masing-masing arah secara terpisah.
-// Dengan demikian, kedua arah tetap dapat mencapai rentang penuh.
+// ==================================================
+// NORMALIZE JOYSTICK
+// ==================================================
 
 float normalizeAxis(int raw, int center) {
     int difference = raw - center;
@@ -331,9 +328,8 @@ float applyDeadzone(float value, float deadzone) {
 
 // ==================================================
 // JOYSTICK SCAN
-// X: Pitch Bend
-// Y ATAS: Modulation CC1
-// Y BAWAH: Sustain CC64
+// VRx = PITCH BEND
+// VRy = MODULATION CC1
 // ==================================================
 
 void scanJoystick() {
@@ -347,9 +343,9 @@ void scanJoystick() {
     filteredY += (y - filteredY) * FILTER_AMOUNT;
 
     float pitchAxis = applyDeadzone(filteredX, X_DEADZONE);
-    float yAxis = applyDeadzone(filteredY, Y_DEADZONE);
+    float modAxis = applyDeadzone(filteredY, Y_DEADZONE);
 
-    // -------- X AXIS: PITCH BEND ONLY --------
+    // -------- PITCH BEND --------
 
     int pitchValue;
 
@@ -362,58 +358,39 @@ void scanJoystick() {
     pitchValue = constrain(pitchValue, 0, 16383);
 
     if (lastPitchValue < 0 ||
-        abs(pitchValue - lastPitchValue) >= 2) {
+        abs(pitchValue - lastPitchValue) >= 1) {
 
         sendPitchBend((uint16_t)pitchValue);
         lastPitchValue = pitchValue;
     }
 
-    // -------- Y AXIS UP: MODULATION CC1 --------
+    // -------- MODULATION CC1 --------
 
     int modValue = 0;
 
-    if (yAxis > 0.0f) {
-        modValue = (int)(yAxis * 127.0f);
+    if (modAxis > 0.0f) {
+        modValue = (int)(modAxis * 127.0f);
     }
 
     modValue = constrain(modValue, 0, 127);
 
     if (lastModValue < 0 ||
-        abs(modValue - lastModValue) >= 2) {
+        abs(modValue - lastModValue) >= 1) {
 
         sendControlChange(MODULATION_CC, (uint8_t)modValue);
         lastModValue = modValue;
-    }
-
-    // -------- Y AXIS DOWN: SUSTAIN CC64 --------
-
-    float downAxis = (yAxis < 0.0f) ? -yAxis : 0.0f;
-
-    int sustainState =
-        (lastSustainState < 0) ? 0 : lastSustainState;
-
-    if (downAxis >= SUSTAIN_ON_LEVEL) {
-        sustainState = 1;
-    } else if (downAxis <= SUSTAIN_OFF_LEVEL) {
-        sustainState = 0;
-    }
-
-    if (lastSustainState != sustainState) {
-        sendControlChange(SUSTAIN_CC, sustainState ? 127 : 0);
-        lastSustainState = sustainState;
     }
 }
 
 // ==================================================
 // POTENTIOMETER SCAN
 // PA5 -> CC16
-// Batas minimum dan maksimum dipelajari dari putaran.
 // ==================================================
 
 void scanPotentiometer() {
-    int raw = readAnalogAverage(POT_PIN, 4);
+    int raw = readAnalogAverage(POT_PIN, 8);
 
-    // Pelajari batas aktual dari putaran potensio.
+    // Pelajari batas minimum dan maksimum aktual.
     if (raw < potRawMin) {
         potRawMin = raw;
     }
@@ -422,24 +399,24 @@ void scanPotentiometer() {
         potRawMax = raw;
     }
 
-    filteredPot += ((float)raw - filteredPot) * 0.25f;
+    filteredPot += ((float)raw - filteredPot) * 0.30f;
 
     int potRange = potRawMax - potRawMin;
 
-    // Abaikan pembacaan sampai rentang gerakan cukup besar.
     if (potRange < 80) return;
 
     float normalized =
-        (filteredPot - (float)potRawMin) / (float)potRange;
+        (filteredPot - (float)potRawMin) /
+        (float)potRange;
 
-    if (normalized < 0.0f) normalized = 0.0f;
-    if (normalized > 1.0f) normalized = 1.0f;
+    normalized = constrain(normalized, 0.0f, 1.0f);
 
     if (POT_INVERT) {
         normalized = 1.0f - normalized;
     }
 
     int potValue = (int)(normalized * 127.0f + 0.5f);
+
     potValue = constrain(potValue, 0, 127);
 
     if (lastPotValue < 0 ||
@@ -458,7 +435,7 @@ void setup() {
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
-    // Urutan USB tetap seperti firmware yang sebelumnya berhasil.
+    // Pertahankan inisialisasi USB MIDI.
     MidiUSB.available();
     USB_Begin();
 
@@ -477,14 +454,12 @@ void setup() {
 
     calibrateJoystick();
 
-    // Inisialisasi pembacaan potensio.
     int initialPot = readAnalogAverage(POT_PIN, 16);
 
     filteredPot = (float)initialPot;
     potRawMin = initialPot;
     potRawMax = initialPot;
 
-    // LED menyala setelah USB MIDI aktif.
     digitalWrite(USB_LED_PIN, HIGH);
 }
 
@@ -501,6 +476,7 @@ void loop() {
 
     scanKeyboard();
     scanPanelButtons();
+
     scanJoystick();
     scanPotentiometer();
 
