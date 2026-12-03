@@ -67,11 +67,10 @@ const float Y_DIRECTION = -1.0f;
 const uint8_t MODULATION_CC = 1;
 const uint8_t SUSTAIN_CC = 64;
 
-// Sustain hysteresis
 const float SUSTAIN_ON_LEVEL = 0.35f;
 const float SUSTAIN_OFF_LEVEL = 0.22f;
 
-// ---------------- STATUS ---------------------------
+// ---------------- STATUS --------------------------
 
 uint8_t keyDebounce[8][8] = {};
 bool keyState[8][8] = {};
@@ -151,6 +150,7 @@ void setupMatrix() {
 
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
+    // Nonaktifkan JTAG, pertahankan SWD.
     AFIO->MAPR =
         (AFIO->MAPR & ~(0x7UL << 24)) |
         (0x2UL << 24);
@@ -220,6 +220,8 @@ void scanKeyboard() {
 
 // ==================================================
 // PANEL BUTTON SCAN
+// Satu tekanan stabil = satu perintah MIDI.
+// Tidak mengirim CC saat tombol dilepas.
 // ==================================================
 
 void scanPanelButtons() {
@@ -276,7 +278,7 @@ void calibrateJoystick() {
     uint32_t totalX = 0;
     uint32_t totalY = 0;
 
-    // Joystick wajib dilepas di posisi tengah.
+    // Tuas joystick harus berada di posisi tengah.
     delay(500);
 
     for (uint16_t i = 0; i < 128; i++) {
@@ -343,11 +345,12 @@ float applyDeadzone(float value, float deadzone) {
 
 // ==================================================
 // DUAL AXIS JOYSTICK SCAN
+// X = PITCH BEND
+// Y = MODULATION DAN SUSTAIN
 // ==================================================
 
 void scanJoystick() {
 
-    // Read both ADC axes independently.
     int rawX = analogRead(PITCH_X_PIN);
     int rawY = analogRead(PITCH_Y_PIN);
 
@@ -357,14 +360,13 @@ void scanJoystick() {
     float y =
         normalizeAxis(rawY, centerY) * Y_DIRECTION;
 
-    // Independent low-pass filters.
+    // Filter kedua sumbu secara terpisah.
     filteredX +=
         (x - filteredX) * FILTER_AMOUNT;
 
     filteredY +=
         (y - filteredY) * FILTER_AMOUNT;
 
-    // Apply separate deadzones.
     float pitchAxis =
         applyDeadzone(filteredX, X_DEADZONE);
 
@@ -443,6 +445,7 @@ void scanJoystick() {
 
 // ==================================================
 // MAIN SETUP
+// USB MIDI STARTS FIRST
 // ==================================================
 
 void setup() {
@@ -450,25 +453,31 @@ void setup() {
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
-    analogReadResolution(12);
-
-    pinMode(PITCH_X_PIN, INPUT_ANALOG);
-    pinMode(PITCH_Y_PIN, INPUT_ANALOG);
-
-    calibrateJoystick();
-
+    // Mulai USB MIDI lebih dahulu.
     MidiUSB.available();
-
-    setupMatrix();
 
     USB_Begin();
 
+    // Tunggu sampai USB MIDI aktif.
     while (!USB_Running()) {
 
         digitalWrite(USB_LED_PIN, LOW);
 
         delay(5);
     }
+
+    // Setelah USB aktif, siapkan matrix.
+    setupMatrix();
+
+    // Siapkan ADC joystick.
+    analogReadResolution(12);
+
+    pinMode(PITCH_X_PIN, INPUT_ANALOG);
+    pinMode(PITCH_Y_PIN, INPUT_ANALOG);
+
+    // Kalibrasi joystick setelah USB aktif.
+    // Pastikan tuas berada di posisi tengah.
+    calibrateJoystick();
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
@@ -479,6 +488,7 @@ void setup() {
 
 void loop() {
 
+    // Baca paket MIDI masuk.
     midiEventPacket_t packet;
 
     do {
@@ -486,14 +496,19 @@ void loop() {
 
     } while (packet.header != 0);
 
+    // Scan seluruh input keyboard.
     scanKeyboard();
 
+    // Scan tombol panel.
     scanPanelButtons();
 
+    // Scan joystick dua sumbu.
     scanJoystick();
 
+    // Kirim seluruh paket MIDI.
     MidiUSB.flush();
 
+    // LED mengikuti status USB.
     digitalWrite(
         USB_LED_PIN,
         USB_Running() ? HIGH : LOW
