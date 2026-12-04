@@ -13,8 +13,8 @@ constexpr int ADC_MAX = 4095;
 constexpr int DEADZONE = 140;
 constexpr int MIDI_CENTER = 8192;
 
-constexpr float FILTER_ALPHA = 0.20f;
-constexpr int MIDI_STEP = 6;
+constexpr float FILTER_ALPHA = 0.12f;
+constexpr int MIDI_STEP = 8;
 
 int pitchCenter = 2048;
 int lastPitch = -1;
@@ -101,7 +101,6 @@ int calculatePitch(int adc) {
 
 // KIRIM PITCH BEND USB MIDI
 void sendPitch(int value) {
-  value = constrain(value, 0, 16383);
   midiEventPacket_t event = {
     0x0E,
     0xE0,
@@ -127,7 +126,6 @@ void sendVolume(int value) {
 // SETUP
 void setup() {
   pinMode(LED_PIN, OUTPUT);
-  pinMode(PITCH_X_PIN, INPUT_ANALOG);
 
   analogReadResolution(12);
 
@@ -161,8 +159,7 @@ void loop() {
 
   int pitch = calculatePitch((int)(filteredADC + 0.5f));
 
-  bool backToCenter = (pitch == MIDI_CENTER && lastPitch != MIDI_CENTER);
-  if (backToCenter || abs(pitch - lastPitch) >= MIDI_STEP) {
+  if (abs(pitch - lastPitch) >= MIDI_STEP || (pitch == MIDI_CENTER && lastPitch != MIDI_CENTER)) {
     sendPitch(pitch);
     lastPitch = pitch;
     changed = true;
