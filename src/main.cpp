@@ -4,12 +4,11 @@
 #include "PluggableUSB.h"
 #include "MIDIUSB.h"
 #include <stm32f1xx.h>
-#include <math.h>
 
 // ==================================================
 // MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// 61 KEY + PANEL TOGGLE + USB LED + PITCH X + VOLUME
+// FULL TEST: 61 KEY + PANEL + USB LED + PITCH X + VOLUME
 // ==================================================
 
 // KEY MATRIX
@@ -29,39 +28,27 @@ const uint32_t panelColPins[8] = {
     PA8, PA9, PA10, PB11
 };
 
-// LED
+// USB LED
 const uint32_t USB_LED_PIN = PA7;
 
-// ANALOG
-const uint32_t PITCH_X_PIN = PB1;
+// JOYSTICK
+const uint32_t PITCH_X_PIN = PB1; // VRx
+// PB0 / VRy belum digunakan
+
+// VOLUME
 const uint32_t POT_PIN = PA5;
+const uint8_t VOLUME_CC = 7;
+const bool POT_INVERT = false;
 
 // MIDI SETTINGS
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
 const uint8_t FIRST_KEY_NOTE = 36;
 const uint8_t FIRST_PANEL_CC = 20;
-const uint8_t VOLUME_CC = 7;
 const uint8_t DEBOUNCE_LIMIT = 5;
 
-const bool POT_INVERT = false;
-
-// PITCH SETTINGS
-const int ADC_MAX = 4095;
-const int MIDI_CENTER = 8192;
-
-// Dead zone ADC di sekitar titik tengah
-const int PITCH_DEADZONE = 120;
-
-// Filter pitch
-const float PITCH_FILTER = 0.18f;
-const int PITCH_STEP = 4;
-
-// Arah X
-const float X_DIRECTION = -1.0f;
-
 // ==================================================
-// GLOBAL STATUS
+// STATUS
 // ==================================================
 
 uint8_t keyDebounce[8][8] = {};
@@ -71,13 +58,10 @@ uint8_t panelDebounce[8][8] = {};
 bool panelState[8][8] = {};
 bool panelToggleState[8][8] = {};
 
-int centerX = 2048;
-
-float filteredX = 2048.0f;
-float filteredPot = 0.0f;
-
 int lastPitchValue = -1;
 int lastPotValue = -1;
+
+float filteredPot = 0.0f;
 
 bool midiDirty = false;
 
@@ -262,95 +246,22 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 }
 
 // ==================================================
-// PITCH CALIBRATION - MEDIAN
-// ==================================================
-
-void calibratePitch() {
-    const uint8_t COUNT = 101;
-    int samples[COUNT];
-
-    delay(1000);
-
-    for (uint8_t i = 0; i < COUNT; i++) {
-        samples[i] = analogRead(PITCH_X_PIN);
-        delay(3);
-    }
-
-    // Sort samples
-    for (uint8_t i = 1; i < COUNT; i++) {
-        int key = samples[i];
-        int j = i - 1;
-
-        while (j >= 0 && samples[j] > key) {
-            samples[j + 1] = samples[j];
-            j--;
-        }
-
-        samples[j + 1] = key;
-    }
-
-    centerX = samples[COUNT / 2];
-
-    filteredX = (float)centerX;
-
-    lastPitchValue = -1;
-}
-
-// ==================================================
-// PITCH BEND CALCULATION
-// ==================================================
-
-int calculatePitch(int raw) {
-    int delta = raw - centerX;
-
-    // Stable center dead zone
-    if (abs(delta) <= PITCH_DEADZONE) {
-        return MIDI_CENTER;
-    }
-
-    float axis;
-
-    if (delta > 0) {
-        int range = ADC_MAX - centerX - PITCH_DEADZONE;
-
-        if (range < 1) range = 1;
-
-        axis = (float)(delta - PITCH_DEADZONE) / range;
-    } else {
-        int range = centerX - PITCH_DEADZONE;
-
-        if (range < 1) range = 1;
-
-        axis = (float)(delta + PITCH_DEADZONE) / range;
-    }
-
-    axis = constrain(axis, -1.0f, 1.0f);
-    axis *= X_DIRECTION;
-
-    if (axis >= 0.0f) {
-        return MIDI_CENTER + (int)(axis * 8191.0f);
-    }
-
-    return MIDI_CENTER + (int)(axis * 8192.0f);
-}
-
-// ==================================================
-// PITCH SCAN - X ONLY
+// PITCH BEND X - DIRECT ADC TEST
 // ==================================================
 
 void scanPitchX() {
     int raw = readAnalogAverage(PITCH_X_PIN, 20);
 
-    filteredX +=
-        ((float)raw - filteredX) * PITCH_FILTER;
+    // Direct ADC-to-MIDI conversion
+    int pitchValue = map(raw, 0, 4095, 0, 16383);
 
-    int pitchValue =
-        calculatePitch((int)(filteredX + 0.5f));
+    // Reverse direction
+    pitchValue = 16383 - pitchValue;
+
+    pitchValue = constrain(pitchValue, 0, 16383);
 
     if (lastPitchValue < 0 ||
-        abs(pitchValue - lastPitchValue) >= PITCH_STEP ||
-        (pitchValue == MIDI_CENTER &&
-         lastPitchValue != MIDI_CENTER)) {
+        abs(pitchValue - lastPitchValue) >= 8) {
 
         sendPitchBend((uint16_t)pitchValue);
         lastPitchValue = pitchValue;
@@ -427,21 +338,22 @@ void setup() {
 
     setupMatrix();
 
-    calibratePitch();
-
     int initialPot =
         readAnalogAverage(POT_PIN, 16);
 
     filteredPot = (float)initialPot;
+
     lastPotValue = -1;
+    lastPitchValue = -1;
 
-    sendPitchBend(MIDI_CENTER);
+    sendPitchBend(8192);
 
-    midiDirty = true;
     MidiUSB.flush();
     midiDirty = false;
 
-    lastPitchValue = MIDI_CENTER;
+    lastPitchValue = 8192;
+
+    digitalWrite(USB_LED_PIN, HIGH);
 }
 
 // ==================================================
