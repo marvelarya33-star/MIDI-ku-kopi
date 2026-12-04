@@ -4,71 +4,78 @@
 #include "MIDIUSB.h"
 
 // PIN
-constexpr uint8_t PITCH_X_PIN = PB1;
-constexpr uint8_t POT_PIN     = PA5;
-constexpr uint8_t LED_PIN     = PA7;
+#define PITCH_X_PIN PB0
+#define POT_PIN     PA5
+#define LED_PIN     PA7
 
 // PITCH BEND
-constexpr int ADC_MAX      = 4095;
-constexpr int DEADZONE     = 140;
-constexpr int MIDI_CENTER  = 8192;
+constexpr int ADC_MAX = 4095;
+constexpr int DEADZONE = 140;
+constexpr int MIDI_CENTER = 8192;
 
-constexpr float FILTER_ALPHA = 0.22f; // Lebih responsif untuk pitch bend
-constexpr int MIDI_STEP    = 6;     // Resolusi langkah kirim MIDI
+constexpr float FILTER_ALPHA = 0.20f;
+constexpr int MIDI_STEP = 6;
 
-int pitchCenter  = 2048;
-int lastPitch    = -1;
-int lastVolume   = -1;
+int pitchCenter = 2048;
+int lastPitch = -1;
+int lastVolume = -1;
 
-float filteredPitchADC = 2048.0f;
-float filteredVolADC   = 0.0f;
+float filteredADC = 2048.0f;
 
-// Baca rata-rata cepat beberapa sampel ADC
-int readAveragedADC(uint8_t pin, uint8_t samples = 6) {
+// ADC FILTER
+int readADC(int pin) {
   long total = 0;
-  for (uint8_t i = 0; i < samples; i++) {
+
+  for (int i = 0; i < 20; i++) {
     total += analogRead(pin);
+    delayMicroseconds(200);
   }
-  return static_cast<int>(total / samples);
+
+  return total / 20;
 }
 
-// KALIBRASI TITIK TENGAH (MEDIAN)
+// KALIBRASI NETRAL
 void calibratePitch() {
   digitalWrite(LED_PIN, HIGH);
-  delay(300);
 
-  constexpr int COUNT = 101;
+  delay(500);
+
+  const int COUNT = 101;
   int samples[COUNT];
 
   for (int i = 0; i < COUNT; i++) {
     samples[i] = analogRead(PITCH_X_PIN);
-    delay(2);
+    delay(3);
   }
 
-  // Insertion sort untuk mengambil nilai median
+  // Urutkan untuk mengambil median
   for (int i = 1; i < COUNT; i++) {
     int key = samples[i];
     int j = i - 1;
+
     while (j >= 0 && samples[j] > key) {
       samples[j + 1] = samples[j];
       j--;
     }
+
     samples[j + 1] = key;
   }
 
   pitchCenter = samples[COUNT / 2];
-  filteredPitchADC = static_cast<float>(pitchCenter);
+
+  filteredADC = pitchCenter;
 
   digitalWrite(LED_PIN, LOW);
 }
 
-// MAPPING ADC KE PITCH BEND (0..16383, TENGAH = 8192)
+// PITCH MAPPING
 int calculatePitch(int adc) {
   adc = constrain(adc, 0, ADC_MAX);
 
   int delta = adc - pitchCenter;
   int distance = abs(delta);
 
+  // Dead zone tepat di tengah
   if (distance <= DEADZONE) {
     return MIDI_CENTER;
   }
@@ -77,45 +84,50 @@ int calculatePitch(int adc) {
     int range = ADC_MAX - pitchCenter - DEADZONE;
     if (range < 1) range = 1;
 
-    long value = MIDI_CENTER + ((static_cast<long>(distance - DEADZONE) * 8191L) / range);
-    return static_cast<int>(constrain(value, 8192L, 16383L));
-  } else {
-    int range = pitchCenter - DEADZONE;
-    if (range < 1) range = 1;
+    long value = MIDI_CENTER +
+      ((long)(distance - DEADZONE) * 8191L) / range;
 
-    long value = MIDI_CENTER - ((static_cast<long>(distance - DEADZONE) * 8192L) / range);
-    return static_cast<int>(constrain(value, 0L, 8192L));
+    return constrain(value, 8192, 16383);
   }
+
+  int range = pitchCenter - DEADZONE;
+  if (range < 1) range = 1;
+
+  long value = MIDI_CENTER -
+    ((long)(distance - DEADZONE) * 8192L) / range;
+
+  return constrain(value, 0, 8192);
 }
 
-// KIRIM PITCH BEND USB MIDI (CHANNEL 1 -> 0xE0)
+// KIRIM PITCH BEND USB MIDI
 void sendPitch(int value) {
   value = constrain(value, 0, 16383);
   midiEventPacket_t event = {
     0x0E,
     0xE0,
-    static_cast<byte>(value & 0x7F),
-    static_cast<byte>((value >> 7) & 0x7F)
+    (byte)(value & 0x7F),
+    (byte)((value >> 7) & 0x7F)
   };
+
   MidiUSB.sendMIDI(event);
 }
 
-// KIRIM VOLUME CC7 (CHANNEL 1 -> 0xB0)
+// KIRIM VOLUME CC7
 void sendVolume(int value) {
-  value = constrain(value, 0, 127);
   midiEventPacket_t event = {
     0x0B,
     0xB0,
     7,
-    static_cast<byte>(value)
+    (byte)value
   };
+
   MidiUSB.sendMIDI(event);
 }
 
+// SETUP
 void setup() {
   pinMode(LED_PIN, OUTPUT);
   pinMode(PITCH_X_PIN, INPUT_ANALOG);
-  pinMode(POT_PIN, INPUT_ANALOG);
 
   analogReadResolution(12);
 
@@ -126,46 +138,40 @@ void setup() {
     delay(5);
   }
 
-  delay(300);
+  delay(500);
+
   calibratePitch();
 
-  // Kirim posisi netral pitch & nilai awal volume
   sendPitch(MIDI_CENTER);
-  lastPitch = MIDI_CENTER;
-
-  int initVolRaw = readAveragedADC(POT_PIN, 8);
-  filteredVolADC = static_cast<float>(initVolRaw);
-  int initVolume = map(initVolRaw, 0, ADC_MAX, 0, 127);
-  initVolume = constrain(initVolume, 0, 127);
-  sendVolume(initVolume);
-  lastVolume = initVolume;
-
   MidiUSB.flush();
+
+  lastPitch = MIDI_CENTER;
 }
 
+// LOOP
 void loop() {
   bool changed = false;
 
-  // 1. PITCH BEND (PB1)
-  int rawPitch = readAveragedADC(PITCH_X_PIN, 6);
-  filteredPitchADC = (FILTER_ALPHA * static_cast<float>(rawPitch)) +
-                     ((1.0f - FILTER_ALPHA) * filteredPitchADC);
+  // PITCH X - PB0
+  int raw = readADC(PITCH_X_PIN);
 
-  int pitch = calculatePitch(static_cast<int>(filteredPitchADC + 0.5f));
+  filteredADC =
+    FILTER_ALPHA * raw +
+    (1.0f - FILTER_ALPHA) * filteredADC;
 
-  bool returnedToCenter = (pitch == MIDI_CENTER && lastPitch != MIDI_CENTER);
-  if (returnedToCenter || abs(pitch - lastPitch) >= MIDI_STEP) {
+  int pitch = calculatePitch((int)(filteredADC + 0.5f));
+
+  bool backToCenter = (pitch == MIDI_CENTER && lastPitch != MIDI_CENTER);
+  if (backToCenter || abs(pitch - lastPitch) >= MIDI_STEP) {
     sendPitch(pitch);
     lastPitch = pitch;
     changed = true;
   }
 
-  // 2. VOLUME CC7 (PA5)
-  int rawVol = readAveragedADC(POT_PIN, 6);
-  filteredVolADC = (0.20f * static_cast<float>(rawVol)) +
-                   (0.80f * filteredVolADC);
+  // VOLUME - PA5
+  int potRaw = readADC(POT_PIN);
 
-  int volume = map(static_cast<int>(filteredVolADC + 0.5f), 0, ADC_MAX, 0, 127);
+  int volume = map(potRaw, 0, 4095, 0, 127);
   volume = constrain(volume, 0, 127);
 
   if (volume != lastVolume) {
@@ -178,11 +184,11 @@ void loop() {
     MidiUSB.flush();
   }
 
-  // Kosongkan buffer masuk USB MIDI agar tidak penuh
   midiEventPacket_t rx;
+
   do {
     rx = MidiUSB.read();
   } while (rx.header != 0);
 
-  delay(2);
+  delay(5);
 }
