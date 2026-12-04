@@ -4,19 +4,29 @@
 #include "PluggableUSB.h"
 #include "MIDIUSB.h"
 
+// =====================================
 // PIN STM32F103C8T6
-#define PITCH_PIN PB1
-#define POT_PIN   PA5
-#define LED_PIN   PA7
+// =====================================
+#define PITCH_X_PIN PB1   // VRx joystick
+#define POT_PIN     PA5   // Potensiometer 10K
+#define LED_PIN     PA7   // LED indikator
 
+// PB0 (VRy) sengaja belum digunakan.
+
+// =====================================
+// PENGATURAN PITCH BEND
+// =====================================
 int pitchCenter = 2048;
 int lastPitch = -1;
 int lastVolume = -1;
 
-const int DEADZONE = 100;
-const int FILTER_SAMPLES = 8;
+const int DEADZONE = 80;
+const int FILTER_SAMPLES = 12;
+const int PITCH_CHANGE_THRESHOLD = 2;
 
-// Membaca ADC dengan filter
+// =====================================
+// PEMBACAAN ADC DENGAN FILTER
+// =====================================
 int readADC(int pin) {
   long total = 0;
 
@@ -28,15 +38,19 @@ int readADC(int pin) {
   return total / FILTER_SAMPLES;
 }
 
-// Kalibrasi posisi tengah pitch bend
+// =====================================
+// KALIBRASI TITIK TENGAH JOYSTICK X
+// =====================================
 void calibratePitch() {
   digitalWrite(LED_PIN, HIGH);
-  delay(1200);
+
+  // Biarkan tuas di posisi tengah
+  delay(1500);
 
   long total = 0;
 
   for (int i = 0; i < 300; i++) {
-    total += analogRead(PITCH_PIN);
+    total += analogRead(PITCH_X_PIN);
     delay(3);
   }
 
@@ -46,10 +60,13 @@ void calibratePitch() {
   digitalWrite(LED_PIN, LOW);
 }
 
-// Mengubah ADC menjadi nilai Pitch Bend 14-bit
+// =====================================
+// KONVERSI ADC KE MIDI PITCH BEND
+// =====================================
 int calculatePitch(int value) {
   int difference = value - pitchCenter;
 
+  // Zona netral untuk mencegah getaran kecil
   if (abs(difference) <= DEADZONE) {
     return 8192;
   }
@@ -58,12 +75,15 @@ int calculatePitch(int value) {
 
   if (difference > 0) {
     int range = 4095 - pitchCenter - DEADZONE;
+
     if (range < 1) range = 1;
 
     result = 8192L +
       ((long)(difference - DEADZONE) * 8191L) / range;
-  } else {
+  } 
+  else {
     int range = pitchCenter - DEADZONE;
+
     if (range < 1) range = 1;
 
     result = 8192L -
@@ -73,7 +93,9 @@ int calculatePitch(int value) {
   return constrain(result, 0, 16383);
 }
 
-// Mengirim MIDI Pitch Bend
+// =====================================
+// KIRIM MIDI PITCH BEND
+// =====================================
 void sendPitch(int value) {
   midiEventPacket_t event = {
     0x0E,
@@ -85,7 +107,9 @@ void sendPitch(int value) {
   MidiUSB.sendMIDI(event);
 }
 
-// Mengirim MIDI CC Volume
+// =====================================
+// KIRIM MIDI VOLUME CC7
+// =====================================
 void sendVolume(int value) {
   midiEventPacket_t event = {
     0x0B,
@@ -97,6 +121,9 @@ void sendVolume(int value) {
   MidiUSB.sendMIDI(event);
 }
 
+// =====================================
+// SETUP
+// =====================================
 void setup() {
   pinMode(LED_PIN, OUTPUT);
 
@@ -110,28 +137,41 @@ void setup() {
   }
 
   delay(500);
+
+  // Kalibrasi X saat tuas berada di tengah
   calibratePitch();
 
+  // Kirim nilai netral saat mulai
   sendPitch(8192);
   MidiUSB.flush();
+
+  lastPitch = 8192;
 }
 
+// =====================================
+// LOOP
+// =====================================
 void loop() {
   bool midiChanged = false;
 
-  // PITCH BEND
-  int pitchValue = readADC(PITCH_PIN);
-  int pitch = calculatePitch(pitchValue);
+  // ---------------------------------
+  // PITCH BEND X - PB1
+  // ---------------------------------
+  int pitchRaw = readADC(PITCH_X_PIN);
+  int pitchValue = calculatePitch(pitchRaw);
 
-  if (lastPitch < 0 || abs(pitch - lastPitch) > 12) {
-    sendPitch(pitch);
-    lastPitch = pitch;
+  if (abs(pitchValue - lastPitch) >= PITCH_CHANGE_THRESHOLD) {
+    sendPitch(pitchValue);
+    lastPitch = pitchValue;
     midiChanged = true;
   }
 
-  // POTENSIO 10K - CC7 VOLUME
-  int potValue = readADC(POT_PIN);
-  int volume = map(potValue, 0, 4095, 0, 127);
+  // ---------------------------------
+  // POTENSIOMETER - PA5 - CC7
+  // ---------------------------------
+  int potRaw = readADC(POT_PIN);
+
+  int volume = map(potRaw, 0, 4095, 0, 127);
   volume = constrain(volume, 0, 127);
 
   if (volume != lastVolume) {
@@ -144,7 +184,9 @@ void loop() {
     MidiUSB.flush();
   }
 
-  // Membaca MIDI masuk
+  // ---------------------------------
+  // BACA MIDI MASUK
+  // ---------------------------------
   midiEventPacket_t rx;
 
   do {
