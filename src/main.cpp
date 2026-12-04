@@ -9,7 +9,7 @@
 // ==================================================
 // MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// 61 KEY + PANEL + USB LED + JOYSTICK + VOLUME
+// 61 KEY + PANEL TOGGLE + USB LED + JOYSTICK + VOLUME
 // ==================================================
 
 // ---------------- KEY MATRIX ----------------------
@@ -37,8 +37,8 @@ const uint32_t USB_LED_PIN = PA7;
 
 // ---------------- JOYSTICK ------------------------
 
-const uint32_t PITCH_X_PIN = PB1;
-const uint32_t PITCH_Y_PIN = PB0;
+const uint32_t PITCH_X_PIN = PB1; // VRx
+const uint32_t PITCH_Y_PIN = PB0; // VRy
 
 // ---------------- VOLUME --------------------------
 
@@ -56,24 +56,16 @@ const uint8_t FIRST_PANEL_CC = 20;
 
 const uint8_t DEBOUNCE_LIMIT = 5;
 
-// ---------------- JOYSTICK SETTINGS ----------------
+// ---------------- JOYSTICK SETTINGS ---------------
 
 const float X_DEADZONE = 0.035f;
 const float Y_DEADZONE = 0.10f;
 const float FILTER_AMOUNT = 0.30f;
 
-// KY-023:
-// Kiri = ADC tinggi
-// Kanan = ADC rendah
-
 const float X_DIRECTION = -1.0f;
 const float Y_DIRECTION = 1.0f;
 
 const uint8_t MODULATION_CC = 1;
-
-// VRx khusus pitch bend.
-// VRy khusus modulation.
-const bool PITCH_ALSO_MODULATES = false;
 
 // ---------------- STATUS --------------------------
 
@@ -82,6 +74,9 @@ bool keyState[8][8] = {};
 
 uint8_t panelDebounce[8][8] = {};
 bool panelState[8][8] = {};
+
+// Panel toggle memory
+bool panelToggleState[8][8] = {};
 
 uint16_t centerX = 2048;
 uint16_t centerY = 2048;
@@ -161,7 +156,7 @@ void sendPitchBend(uint16_t value) {
 void setupMatrix() {
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
-    // Nonaktifkan JTAG, pertahankan SWD.
+    // Disable JTAG, preserve SWD.
     AFIO->MAPR =
         (AFIO->MAPR & ~(0x7UL << 24)) |
         (0x2UL << 24);
@@ -188,6 +183,7 @@ void scanKeyboard() {
 
         for (uint8_t c = 0; c < 8; c++) {
             uint8_t keyIndex = (r * 8) + c;
+
             if (keyIndex >= 61) continue;
 
             bool pressed =
@@ -217,7 +213,10 @@ void scanKeyboard() {
 }
 
 // ==================================================
-// PANEL BUTTON SCAN
+// PANEL BUTTON SCAN - TRUE TOGGLE
+// One press = ON
+// Next press = OFF
+// Release = NO MIDI MESSAGE
 // ==================================================
 
 void scanPanelButtons() {
@@ -241,14 +240,19 @@ void scanPanelButtons() {
                     panelState[r][c] = pressed;
                     panelDebounce[r][c] = 0;
 
-                    uint8_t buttonIndex = (r * 8) + c;
-                    uint8_t cc = FIRST_PANEL_CC + buttonIndex;
+                    // Only toggle when a new press occurs.
+                    if (pressed) {
+                        panelToggleState[r][c] =
+                            !panelToggleState[r][c];
 
-                    // Tekan = 127, lepas = 0.
-                    sendControlChange(
-                        cc,
-                        pressed ? 127 : 0
-                    );
+                        uint8_t buttonIndex = (r * 8) + c;
+                        uint8_t cc = FIRST_PANEL_CC + buttonIndex;
+
+                        sendControlChange(
+                            cc,
+                            panelToggleState[r][c] ? 127 : 0
+                        );
+                    }
                 }
             }
         }
@@ -261,7 +265,7 @@ void scanPanelButtons() {
 // ANALOG HELPERS
 // ==================================================
 
-int readAnalogAverage(uint32_t pin, uint8_t samples = 8) {
+int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
     uint32_t total = 0;
 
     for (uint8_t i = 0; i < samples; i++) {
@@ -273,13 +277,13 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 8) {
 
 // ==================================================
 // JOYSTICK CALIBRATION
+// Joystick must remain centered during startup.
 // ==================================================
 
 void calibrateJoystick() {
     uint32_t totalX = 0;
     uint32_t totalY = 0;
 
-    // Joystick harus berada di tengah.
     delay(1000);
 
     for (uint16_t i = 0; i < 200; i++) {
@@ -299,7 +303,7 @@ void calibrateJoystick() {
 }
 
 // ==================================================
-// NORMALIZE JOYSTICK
+// NORMALIZE ANALOG AXIS
 // ==================================================
 
 float normalizeAxis(int raw, int center) {
@@ -311,9 +315,7 @@ float normalizeAxis(int raw, int center) {
         float value =
             (float)difference / (float)center;
 
-        if (value < -1.0f) value = -1.0f;
-
-        return value;
+        return constrain(value, -1.0f, 0.0f);
     }
 
     int positiveRange = 4095 - center;
@@ -323,9 +325,7 @@ float normalizeAxis(int raw, int center) {
     float value =
         (float)difference / (float)positiveRange;
 
-    if (value > 1.0f) value = 1.0f;
-
-    return value;
+    return constrain(value, 0.0f, 1.0f);
 }
 
 float applyDeadzone(float value, float deadzone) {
@@ -345,14 +345,17 @@ float applyDeadzone(float value, float deadzone) {
 // ==================================================
 
 void scanJoystick() {
-    int rawX = readAnalogAverage(PITCH_X_PIN);
-    int rawY = readAnalogAverage(PITCH_Y_PIN);
+    int rawX = readAnalogAverage(PITCH_X_PIN, 16);
+    int rawY = readAnalogAverage(PITCH_Y_PIN, 16);
 
     float x = normalizeAxis(rawX, centerX) * X_DIRECTION;
     float y = normalizeAxis(rawY, centerY) * Y_DIRECTION;
 
-    filteredX += (x - filteredX) * FILTER_AMOUNT;
-    filteredY += (y - filteredY) * FILTER_AMOUNT;
+    filteredX +=
+        (x - filteredX) * FILTER_AMOUNT;
+
+    filteredY +=
+        (y - filteredY) * FILTER_AMOUNT;
 
     float pitchAxis =
         applyDeadzone(filteredX, X_DEADZONE);
@@ -360,16 +363,17 @@ void scanJoystick() {
     float modAxis =
         applyDeadzone(filteredY, Y_DEADZONE);
 
-    // -------- PITCH BEND --------
+    // PITCH BEND: 0 - 16383
+    // Center = 8192
 
-    int pitchValue;
+    int pitchValue = 8192;
 
     if (pitchAxis >= 0.0f) {
-        pitchValue =
-            8192 + (int)(pitchAxis * 8191.0f);
+        pitchValue +=
+            (int)(pitchAxis * 8191.0f);
     } else {
-        pitchValue =
-            8192 + (int)(pitchAxis * 8192.0f);
+        pitchValue +=
+            (int)(pitchAxis * 8192.0f);
     }
 
     pitchValue = constrain(pitchValue, 0, 16383);
@@ -381,18 +385,11 @@ void scanJoystick() {
         lastPitchValue = pitchValue;
     }
 
-    // -------- MODULATION CC1 --------
+    // MODULATION CC1
+    // VRy positive movement = modulation
 
     float modLevel =
         (modAxis > 0.0f) ? modAxis : 0.0f;
-
-    if (PITCH_ALSO_MODULATES) {
-        float pitchMod = fabsf(pitchAxis);
-
-        if (pitchMod > modLevel) {
-            modLevel = pitchMod;
-        }
-    }
 
     int modValue = constrain(
         (int)(modLevel * 127.0f + 0.5f),
@@ -418,12 +415,11 @@ void scanJoystick() {
 // ==================================================
 
 void scanPotentiometer() {
-    int raw = readAnalogAverage(POT_PIN, 8);
+    int raw = readAnalogAverage(POT_PIN, 16);
 
     filteredPot +=
         ((float)raw - filteredPot) * 0.30f;
 
-    // Pemetaan ADC 0-4095 ke MIDI 0-127.
     float normalized = filteredPot / 4095.0f;
 
     normalized = constrain(normalized, 0.0f, 1.0f);
@@ -476,7 +472,9 @@ void setup() {
 
     calibrateJoystick();
 
-    int initialPot = readAnalogAverage(POT_PIN, 16);
+    int initialPot =
+        readAnalogAverage(POT_PIN, 16);
+
     filteredPot = (float)initialPot;
     lastPotValue = -1;
 
