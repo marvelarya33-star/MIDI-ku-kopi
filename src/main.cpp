@@ -1,4 +1,3 @@
-
 #include <Arduino.h>
 #include "USBAPI.h"
 #include "PluggableUSB.h"
@@ -7,44 +6,46 @@
 // =====================================
 // PIN STM32F103C8T6
 // =====================================
-#define PITCH_X_PIN PB1   // VRx joystick
-#define POT_PIN     PA5   // Potensiometer 10K
-#define LED_PIN     PA7   // LED indikator
+#define PITCH_X_PIN PB1
+#define POT_PIN     PA5
+#define LED_PIN     PA7
 
-// PB0 (VRy) sengaja belum digunakan.
+// PB0 (VRy) belum digunakan.
 
 // =====================================
-// PENGATURAN PITCH BEND
+// PITCH BEND
 // =====================================
 int pitchCenter = 2048;
 int lastPitch = -1;
 int lastVolume = -1;
 
 const int DEADZONE = 80;
-const int FILTER_SAMPLES = 12;
 const int PITCH_CHANGE_THRESHOLD = 2;
 
+const float SMOOTH_ALPHA = 0.25f;
+float filteredPitchADC = 2048.0f;
+
 // =====================================
-// PEMBACAAN ADC DENGAN FILTER
+// ADC FILTER
 // =====================================
 int readADC(int pin) {
   long total = 0;
 
-  for (int i = 0; i < FILTER_SAMPLES; i++) {
+  for (int i = 0; i < 12; i++) {
     total += analogRead(pin);
     delayMicroseconds(150);
   }
 
-  return total / FILTER_SAMPLES;
+  return total / 12;
 }
 
 // =====================================
-// KALIBRASI TITIK TENGAH JOYSTICK X
+// KALIBRASI TITIK TENGAH
 // =====================================
 void calibratePitch() {
   digitalWrite(LED_PIN, HIGH);
 
-  // Biarkan tuas di posisi tengah
+  // Pastikan tuas joystick diam di tengah.
   delay(1500);
 
   long total = 0;
@@ -57,6 +58,8 @@ void calibratePitch() {
   pitchCenter = total / 300;
   pitchCenter = constrain(pitchCenter, 200, 3895);
 
+  filteredPitchADC = (float)pitchCenter;
+
   digitalWrite(LED_PIN, LOW);
 }
 
@@ -64,9 +67,10 @@ void calibratePitch() {
 // KONVERSI ADC KE MIDI PITCH BEND
 // =====================================
 int calculatePitch(int value) {
+  value = constrain(value, 0, 4095);
+
   int difference = value - pitchCenter;
 
-  // Zona netral untuk mencegah getaran kecil
   if (abs(difference) <= DEADZONE) {
     return 8192;
   }
@@ -75,15 +79,12 @@ int calculatePitch(int value) {
 
   if (difference > 0) {
     int range = 4095 - pitchCenter - DEADZONE;
-
     if (range < 1) range = 1;
 
     result = 8192L +
       ((long)(difference - DEADZONE) * 8191L) / range;
-  } 
-  else {
+  } else {
     int range = pitchCenter - DEADZONE;
-
     if (range < 1) range = 1;
 
     result = 8192L -
@@ -94,7 +95,7 @@ int calculatePitch(int value) {
 }
 
 // =====================================
-// KIRIM MIDI PITCH BEND
+// KIRIM USB MIDI PITCH BEND
 // =====================================
 void sendPitch(int value) {
   midiEventPacket_t event = {
@@ -108,7 +109,7 @@ void sendPitch(int value) {
 }
 
 // =====================================
-// KIRIM MIDI VOLUME CC7
+// KIRIM USB MIDI VOLUME CC7
 // =====================================
 void sendVolume(int value) {
   midiEventPacket_t event = {
@@ -138,10 +139,8 @@ void setup() {
 
   delay(500);
 
-  // Kalibrasi X saat tuas berada di tengah
   calibratePitch();
 
-  // Kirim nilai netral saat mulai
   sendPitch(8192);
   MidiUSB.flush();
 
@@ -154,11 +153,15 @@ void setup() {
 void loop() {
   bool midiChanged = false;
 
-  // ---------------------------------
   // PITCH BEND X - PB1
-  // ---------------------------------
-  int pitchRaw = readADC(PITCH_X_PIN);
-  int pitchValue = calculatePitch(pitchRaw);
+  int rawPitch = readADC(PITCH_X_PIN);
+
+  filteredPitchADC =
+    (SMOOTH_ALPHA * (float)rawPitch) +
+    ((1.0f - SMOOTH_ALPHA) * filteredPitchADC);
+
+  int pitchValue =
+    calculatePitch((int)filteredPitchADC);
 
   if (abs(pitchValue - lastPitch) >= PITCH_CHANGE_THRESHOLD) {
     sendPitch(pitchValue);
@@ -166,9 +169,7 @@ void loop() {
     midiChanged = true;
   }
 
-  // ---------------------------------
   // POTENSIOMETER - PA5 - CC7
-  // ---------------------------------
   int potRaw = readADC(POT_PIN);
 
   int volume = map(potRaw, 0, 4095, 0, 127);
@@ -184,9 +185,7 @@ void loop() {
     MidiUSB.flush();
   }
 
-  // ---------------------------------
   // BACA MIDI MASUK
-  // ---------------------------------
   midiEventPacket_t rx;
 
   do {
