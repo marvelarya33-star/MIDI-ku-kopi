@@ -8,7 +8,7 @@
 // ==================================================
 // MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// FULL TEST: 61 KEY + PANEL + USB LED + PITCH X + VOLUME
+// 61 KEY + PANEL + USB LED + PITCH BEND + VOLUME
 // ==================================================
 
 // KEY MATRIX
@@ -33,7 +33,8 @@ const uint32_t USB_LED_PIN = PA7;
 
 // JOYSTICK
 const uint32_t PITCH_X_PIN = PB1; // VRx
-// PB0 / VRy belum digunakan
+const bool PITCH_INVERT = false;
+const int PITCH_DEADBAND = 35;
 
 // VOLUME
 const uint32_t POT_PIN = PA5;
@@ -61,8 +62,9 @@ bool panelToggleState[8][8] = {};
 int lastPitchValue = -1;
 int lastPotValue = -1;
 
-float filteredPot = 0.0f;
+int pitchCenterRaw = 2048;
 
+float filteredPot = 0.0f;
 bool midiDirty = false;
 
 // ==================================================
@@ -157,7 +159,6 @@ void scanKeyboard() {
 
         for (uint8_t c = 0; c < 8; c++) {
             uint8_t keyIndex = (r * 8) + c;
-
             if (keyIndex >= 61) continue;
 
             bool pressed =
@@ -246,23 +247,44 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 }
 
 // ==================================================
-// PITCH BEND X - DIRECT ADC TEST
+// PITCH BEND - CENTER CALIBRATION
 // ==================================================
 
+void calibratePitchCenter() {
+    delay(300);
+
+    pitchCenterRaw = readAnalogAverage(PITCH_X_PIN, 64);
+    pitchCenterRaw = constrain(pitchCenterRaw, 100, 3995);
+
+    lastPitchValue = 8192;
+    sendPitchBend(8192);
+}
+
 void scanPitchX() {
-    int raw = readAnalogAverage(PITCH_X_PIN, 20);
+    int raw = readAnalogAverage(PITCH_X_PIN, 12);
 
-    // Direct ADC-to-MIDI conversion
-    int pitchValue = map(raw, 0, 4095, 0, 16383);
+    int pitchValue = 8192;
 
-    // Reverse direction
-    pitchValue = 16383 - pitchValue;
+    int lowLimit = pitchCenterRaw - PITCH_DEADBAND;
+    int highLimit = pitchCenterRaw + PITCH_DEADBAND;
+
+    if (raw < lowLimit) {
+        int denominator = max(1, lowLimit);
+        pitchValue = map(raw, 0, denominator, 0, 8192);
+    }
+    else if (raw > highLimit) {
+        int denominator = max(1, 4095 - highLimit);
+        pitchValue = 8192 +
+            map(raw - highLimit, 0, denominator, 0, 8191);
+    }
 
     pitchValue = constrain(pitchValue, 0, 16383);
 
-    if (lastPitchValue < 0 ||
-        abs(pitchValue - lastPitchValue) >= 8) {
+    if (PITCH_INVERT) {
+        pitchValue = 16383 - pitchValue;
+    }
 
+    if (abs(pitchValue - lastPitchValue) >= 8) {
         sendPitchBend((uint16_t)pitchValue);
         lastPitchValue = pitchValue;
     }
@@ -279,7 +301,6 @@ void scanPotentiometer() {
         ((float)raw - filteredPot) * 0.30f;
 
     float normalized = filteredPot / 4095.0f;
-
     normalized = constrain(normalized, 0.0f, 1.0f);
 
     if (POT_INVERT) {
@@ -338,20 +359,15 @@ void setup() {
 
     setupMatrix();
 
-    int initialPot =
-        readAnalogAverage(POT_PIN, 16);
-
+    int initialPot = readAnalogAverage(POT_PIN, 16);
     filteredPot = (float)initialPot;
 
     lastPotValue = -1;
-    lastPitchValue = -1;
 
-    sendPitchBend(8192);
+    calibratePitchCenter();
 
     MidiUSB.flush();
     midiDirty = false;
-
-    lastPitchValue = 8192;
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
