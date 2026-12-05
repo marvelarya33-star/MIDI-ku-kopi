@@ -5,12 +5,11 @@
 #include "MIDIUSB.h"
 #include <stm32f1xx.h>
 
-// ==================================================
-// MIDI-ku-Kopi
-// Angelet XTS690 - STM32F103C8T6
-// USB MIDI + 61 KEY + PANEL + VOLUME
+// ==========================================
+// ANGELET XTS690 - STM32F103C8T6
+// USB MIDI + 61 KEY + PANEL + POTENTIOMETER
 // PITCH BEND DISABLED
-// ==================================================
+// ==========================================
 
 // KEY MATRIX
 const uint32_t rowPins[8] = {
@@ -29,25 +28,22 @@ const uint32_t panelColPins[8] = {
     PA8, PA9, PA10, PB11
 };
 
-// USB LED
+// LED
 const uint32_t USB_LED_PIN = PA7;
 
-// VOLUME
+// POTENTIOMETER
 const uint32_t POT_PIN = PA5;
-const uint8_t VOLUME_CC = 7;
+const uint8_t POT_CC = 16;
 const bool POT_INVERT = false;
 
-// MIDI SETTINGS
+// MIDI
 const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
 const uint8_t FIRST_KEY_NOTE = 36;
 const uint8_t FIRST_PANEL_CC = 20;
 const uint8_t DEBOUNCE_LIMIT = 5;
 
-// ==================================================
-// STATUS
-// ==================================================
-
+// STATE
 uint8_t keyDebounce[8][8] = {};
 bool keyState[8][8] = {};
 
@@ -60,19 +56,16 @@ float filteredPot = 0.0f;
 
 bool midiDirty = false;
 
-// ==================================================
+// ==========================================
 // MIDI FUNCTIONS
-// ==================================================
+// ==========================================
 
 void sendNoteOn(uint8_t note) {
-
     if (note > 127) return;
 
     midiEventPacket_t packet = {
-        0x09,
-        (uint8_t)(0x90 | MIDI_CHANNEL),
-        note,
-        VELOCITY
+        0x09, (uint8_t)(0x90 | MIDI_CHANNEL),
+        note, VELOCITY
     };
 
     MidiUSB.sendMIDI(packet);
@@ -80,14 +73,11 @@ void sendNoteOn(uint8_t note) {
 }
 
 void sendNoteOff(uint8_t note) {
-
     if (note > 127) return;
 
     midiEventPacket_t packet = {
-        0x08,
-        (uint8_t)(0x80 | MIDI_CHANNEL),
-        note,
-        0
+        0x08, (uint8_t)(0x80 | MIDI_CHANNEL),
+        note, 0
     };
 
     MidiUSB.sendMIDI(packet);
@@ -95,27 +85,22 @@ void sendNoteOff(uint8_t note) {
 }
 
 void sendControlChange(uint8_t cc, uint8_t value) {
-
     midiEventPacket_t packet = {
-        0x0B,
-        (uint8_t)(0xB0 | MIDI_CHANNEL),
-        cc,
-        value
+        0x0B, (uint8_t)(0xB0 | MIDI_CHANNEL),
+        cc, value
     };
 
     MidiUSB.sendMIDI(packet);
     midiDirty = true;
 }
 
-// ==================================================
+// ==========================================
 // MATRIX SETUP
-// ==================================================
+// ==========================================
 
 void setupMatrix() {
-
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
-    // Disable JTAG, preserve SWD
     AFIO->MAPR =
         (AFIO->MAPR & ~(0x7UL << 24)) |
         (0x2UL << 24);
@@ -130,12 +115,11 @@ void setupMatrix() {
     }
 }
 
-// ==================================================
-// KEYBOARD SCAN
-// ==================================================
+// ==========================================
+// 61 KEY SCAN
+// ==========================================
 
 void scanKeyboard() {
-
     for (uint8_t r = 0; r < 8; r++) {
 
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
@@ -144,22 +128,17 @@ void scanKeyboard() {
 
         for (uint8_t c = 0; c < 8; c++) {
 
-            uint8_t keyIndex = (r * 8) + c;
-
+            uint8_t keyIndex = r * 8 + c;
             if (keyIndex >= 61) continue;
 
             bool pressed =
                 (digitalRead(keyColPins[c]) == LOW);
 
             if (pressed == keyState[r][c]) {
-
                 keyDebounce[r][c] = 0;
-
             } else {
-
-                if (keyDebounce[r][c] < DEBOUNCE_LIMIT) {
+                if (keyDebounce[r][c] < DEBOUNCE_LIMIT)
                     keyDebounce[r][c]++;
-                }
 
                 if (keyDebounce[r][c] >= DEBOUNCE_LIMIT) {
 
@@ -168,8 +147,10 @@ void scanKeyboard() {
 
                     uint8_t note = FIRST_KEY_NOTE + keyIndex;
 
-                    if (pressed) sendNoteOn(note);
-                    else sendNoteOff(note);
+                    if (pressed)
+                        sendNoteOn(note);
+                    else
+                        sendNoteOff(note);
                 }
             }
         }
@@ -178,12 +159,11 @@ void scanKeyboard() {
     }
 }
 
-// ==================================================
-// PANEL BUTTON TOGGLE
-// ==================================================
+// ==========================================
+// PANEL BUTTONS
+// ==========================================
 
 void scanPanelButtons() {
-
     for (uint8_t r = 0; r < 8; r++) {
 
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
@@ -196,14 +176,10 @@ void scanPanelButtons() {
                 (digitalRead(panelColPins[c]) == LOW);
 
             if (pressed == panelState[r][c]) {
-
                 panelDebounce[r][c] = 0;
-
             } else {
-
-                if (panelDebounce[r][c] < DEBOUNCE_LIMIT) {
+                if (panelDebounce[r][c] < DEBOUNCE_LIMIT)
                     panelDebounce[r][c]++;
-                }
 
                 if (panelDebounce[r][c] >= DEBOUNCE_LIMIT) {
 
@@ -211,12 +187,11 @@ void scanPanelButtons() {
                     panelDebounce[r][c] = 0;
 
                     if (pressed) {
-
                         panelToggleState[r][c] =
                             !panelToggleState[r][c];
 
-                        uint8_t buttonIndex = (r * 8) + c;
-                        uint8_t cc = FIRST_PANEL_CC + buttonIndex;
+                        uint8_t index = r * 8 + c;
+                        uint8_t cc = FIRST_PANEL_CC + index;
 
                         sendControlChange(
                             cc,
@@ -231,77 +206,62 @@ void scanPanelButtons() {
     }
 }
 
-// ==================================================
-// ANALOG READ
-// ==================================================
+// ==========================================
+// POTENTIOMETER PA5 - MIDI CC16
+// ==========================================
 
-int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
-
+int readPotAverage() {
     uint32_t total = 0;
 
-    for (uint8_t i = 0; i < samples; i++) {
-        total += analogRead(pin);
+    for (uint8_t i = 0; i < 4; i++) {
+        total += analogRead(POT_PIN);
     }
 
-    return (int)(total / samples);
+    return total / 4;
 }
-
-// ==================================================
-// VOLUME PA5 - CC7
-// ==================================================
 
 void scanPotentiometer() {
 
-    int raw = readAnalogAverage(POT_PIN, 16);
+    int raw = readPotAverage();
 
     filteredPot +=
-        ((float)raw - filteredPot) * 0.30f;
+        ((float)raw - filteredPot) * 0.20f;
 
     float normalized = filteredPot / 4095.0f;
 
-    normalized = constrain(
-        normalized,
-        0.0f,
-        1.0f
-    );
+    normalized = constrain(normalized, 0.0f, 1.0f);
 
-    if (POT_INVERT) {
+    if (POT_INVERT)
         normalized = 1.0f - normalized;
-    }
 
-    int volumeValue = constrain(
+    int value = constrain(
         (int)(normalized * 127.0f + 0.5f),
         0,
         127
     );
 
     if (lastPotValue < 0 ||
-        abs(volumeValue - lastPotValue) >= 1) {
+        abs(value - lastPotValue) >= 1) {
 
-        sendControlChange(
-            VOLUME_CC,
-            (uint8_t)volumeValue
-        );
-
-        lastPotValue = volumeValue;
+        sendControlChange(POT_CC, value);
+        lastPotValue = value;
     }
 }
 
-// ==================================================
+// ==========================================
 // USB LED
-// ==================================================
+// ==========================================
 
 void updateUSBLED() {
-
     digitalWrite(
         USB_LED_PIN,
         USB_Running() ? HIGH : LOW
     );
 }
 
-// ==================================================
+// ==========================================
 // SETUP
-// ==================================================
+// ==========================================
 
 void setup() {
 
@@ -315,25 +275,21 @@ void setup() {
     USB_Begin();
 
     while (!USB_Running()) {
-
         digitalWrite(USB_LED_PIN, LOW);
         delay(5);
     }
 
     setupMatrix();
 
-    int initialPot = readAnalogAverage(POT_PIN, 16);
-
-    filteredPot = (float)initialPot;
-
+    filteredPot = (float)readPotAverage();
     lastPotValue = -1;
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
 
-// ==================================================
+// ==========================================
 // MAIN LOOP
-// ==================================================
+// ==========================================
 
 void loop() {
 
@@ -344,15 +300,11 @@ void loop() {
     } while (packet.header != 0);
 
     scanKeyboard();
-
     scanPanelButtons();
-
     scanPotentiometer();
 
     if (midiDirty) {
-
         MidiUSB.flush();
-
         midiDirty = false;
     }
 
