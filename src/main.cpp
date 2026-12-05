@@ -31,7 +31,7 @@ const uint32_t panelColPins[8] = {
 // USB LED
 const uint32_t USB_LED_PIN = PA7;
 
-// JOYSTICK
+// JOYSTICK X
 const uint32_t PITCH_X_PIN = PB1;
 
 // VOLUME
@@ -50,7 +50,8 @@ const uint8_t DEBOUNCE_LIMIT = 5;
 const int PITCH_MIN = 0;
 const int PITCH_CENTER = 8192;
 const int PITCH_MAX = 16383;
-const int PITCH_CHANGE_THRESHOLD = 8;
+const int PITCH_DEADZONE_ADC = 12;
+const int PITCH_CHANGE_THRESHOLD = 4;
 
 // ==================================================
 // STATUS
@@ -66,8 +67,9 @@ bool panelToggleState[8][8] = {};
 int lastPitchBend = -1;
 int lastPotValue = -1;
 
-float filteredPot = 0.0f;
+int pitchCenterADC = 2048;
 
+float filteredPot = 0.0f;
 bool midiDirty = false;
 
 // ==================================================
@@ -267,14 +269,38 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 
     for (uint8_t i = 0; i < samples; i++) {
         total += analogRead(pin);
+        delayMicroseconds(200);
     }
 
     return (int)(total / samples);
 }
 
 // ==================================================
+// PITCH CENTER CALIBRATION
+// Joystick harus berada di posisi tengah saat dinyalakan
+// ==================================================
+
+void calibratePitchCenter() {
+
+    uint32_t total = 0;
+
+    for (uint8_t i = 0; i < 64; i++) {
+        total += analogRead(PITCH_X_PIN);
+        delay(2);
+    }
+
+    pitchCenterADC = total / 64;
+
+    pitchCenterADC = constrain(
+        pitchCenterADC,
+        100,
+        3995
+    );
+}
+
+// ==================================================
 // PITCH BEND - PB1
-// REAL MIDI 14-BIT
+// TRUE MIDI PITCH BEND 14-BIT
 // ==================================================
 
 void scanPitchX() {
@@ -283,27 +309,54 @@ void scanPitchX() {
 
     raw = constrain(raw, 0, 4095);
 
-    // Convert ADC 12-bit to MIDI Pitch Bend 14-bit
-    int pitchValue = (int)(
-        ((uint32_t)raw * 16383UL + 2047UL) / 4095UL
-    );
+    int pitchValue;
 
-    pitchValue = constrain(
-        pitchValue,
-        PITCH_MIN,
-        PITCH_MAX
-    );
+    int difference = raw - pitchCenterADC;
 
-    // Send initial value
-    if (lastPitchBend < 0) {
+    // CENTER DEADZONE
+    if (abs(difference) <= PITCH_DEADZONE_ADC) {
 
-        sendPitchBend(pitchValue);
-        lastPitchBend = pitchValue;
-        return;
+        pitchValue = PITCH_CENTER;
     }
 
-    // Ignore very small ADC fluctuations
-    if (abs(pitchValue - lastPitchBend) >=
+    // LEFT SIDE
+    else if (difference < 0) {
+
+        long value =
+            (long)raw * PITCH_CENTER /
+            pitchCenterADC;
+
+        pitchValue = constrain(
+            (int)value,
+            PITCH_MIN,
+            PITCH_CENTER
+        );
+    }
+
+    // RIGHT SIDE
+    else {
+
+        int availableRange = 4095 - pitchCenterADC;
+
+        if (availableRange < 1) {
+            availableRange = 1;
+        }
+
+        long value =
+            PITCH_CENTER +
+            ((long)difference *
+             (PITCH_MAX - PITCH_CENTER)) /
+            availableRange;
+
+        pitchValue = constrain(
+            (int)value,
+            PITCH_CENTER,
+            PITCH_MAX
+        );
+    }
+
+    if (lastPitchBend < 0 ||
+        abs(pitchValue - lastPitchBend) >=
         PITCH_CHANGE_THRESHOLD) {
 
         sendPitchBend(pitchValue);
@@ -390,12 +443,21 @@ void setup() {
 
     setupMatrix();
 
+    // Joystick wajib diam di tengah saat proses ini
+    calibratePitchCenter();
+
     int initialPot = readAnalogAverage(POT_PIN, 16);
 
     filteredPot = (float)initialPot;
 
     lastPotValue = -1;
     lastPitchBend = -1;
+
+    // Kirim posisi tengah saat awal
+    sendPitchBend(PITCH_CENTER);
+    lastPitchBend = PITCH_CENTER;
+    MidiUSB.flush();
+    midiDirty = false;
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
