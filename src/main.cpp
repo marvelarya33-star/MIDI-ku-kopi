@@ -8,7 +8,7 @@
 // ==================================================
 // MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// TEST JOYSTICK PB1 VIA MIDI CC16
+// USB MIDI + 61 KEY + PANEL + PITCH BEND + VOLUME
 // ==================================================
 
 // KEY MATRIX
@@ -46,6 +46,12 @@ const uint8_t FIRST_KEY_NOTE = 36;
 const uint8_t FIRST_PANEL_CC = 20;
 const uint8_t DEBOUNCE_LIMIT = 5;
 
+// PITCH BEND SETTINGS
+const int PITCH_MIN = 0;
+const int PITCH_CENTER = 8192;
+const int PITCH_MAX = 16383;
+const int PITCH_CHANGE_THRESHOLD = 8;
+
 // ==================================================
 // STATUS
 // ==================================================
@@ -57,10 +63,11 @@ uint8_t panelDebounce[8][8] = {};
 bool panelState[8][8] = {};
 bool panelToggleState[8][8] = {};
 
-int lastJoystickCC = -1;
+int lastPitchBend = -1;
 int lastPotValue = -1;
 
 float filteredPot = 0.0f;
+
 bool midiDirty = false;
 
 // ==================================================
@@ -107,11 +114,31 @@ void sendControlChange(uint8_t cc, uint8_t value) {
     midiDirty = true;
 }
 
+// TRUE MIDI PITCH BEND 14-BIT
+void sendPitchBend(int value) {
+
+    value = constrain(value, PITCH_MIN, PITCH_MAX);
+
+    uint8_t lsb = value & 0x7F;
+    uint8_t msb = (value >> 7) & 0x7F;
+
+    midiEventPacket_t packet = {
+        0x0E,
+        (uint8_t)(0xE0 | MIDI_CHANNEL),
+        lsb,
+        msb
+    };
+
+    MidiUSB.sendMIDI(packet);
+    midiDirty = true;
+}
+
 // ==================================================
 // MATRIX SETUP
 // ==================================================
 
 void setupMatrix() {
+
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
     // Disable JTAG, preserve SWD
@@ -134,26 +161,34 @@ void setupMatrix() {
 // ==================================================
 
 void scanKeyboard() {
+
     for (uint8_t r = 0; r < 8; r++) {
+
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
         digitalWrite(rowPins[r], LOW);
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
+
             uint8_t keyIndex = (r * 8) + c;
+
             if (keyIndex >= 61) continue;
 
             bool pressed =
                 (digitalRead(keyColPins[c]) == LOW);
 
             if (pressed == keyState[r][c]) {
+
                 keyDebounce[r][c] = 0;
+
             } else {
+
                 if (keyDebounce[r][c] < DEBOUNCE_LIMIT) {
                     keyDebounce[r][c]++;
                 }
 
                 if (keyDebounce[r][c] >= DEBOUNCE_LIMIT) {
+
                     keyState[r][c] = pressed;
                     keyDebounce[r][c] = 0;
 
@@ -174,27 +209,35 @@ void scanKeyboard() {
 // ==================================================
 
 void scanPanelButtons() {
+
     for (uint8_t r = 0; r < 8; r++) {
+
         pinMode(rowPins[r], OUTPUT_OPEN_DRAIN);
         digitalWrite(rowPins[r], LOW);
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
+
             bool pressed =
                 (digitalRead(panelColPins[c]) == LOW);
 
             if (pressed == panelState[r][c]) {
+
                 panelDebounce[r][c] = 0;
+
             } else {
+
                 if (panelDebounce[r][c] < DEBOUNCE_LIMIT) {
                     panelDebounce[r][c]++;
                 }
 
                 if (panelDebounce[r][c] >= DEBOUNCE_LIMIT) {
+
                     panelState[r][c] = pressed;
                     panelDebounce[r][c] = 0;
 
                     if (pressed) {
+
                         panelToggleState[r][c] =
                             !panelToggleState[r][c];
 
@@ -219,6 +262,7 @@ void scanPanelButtons() {
 // ==================================================
 
 int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
+
     uint32_t total = 0;
 
     for (uint8_t i = 0; i < samples; i++) {
@@ -229,20 +273,42 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 }
 
 // ==================================================
-// JOYSTICK PB1 - TEST CC16
+// PITCH BEND - PB1
+// REAL MIDI 14-BIT
 // ==================================================
 
 void scanPitchX() {
+
     int raw = readAnalogAverage(PITCH_X_PIN, 20);
 
-    int testValue = map(raw, 0, 4095, 0, 127);
-    testValue = constrain(testValue, 0, 127);
+    raw = constrain(raw, 0, 4095);
 
-    if (lastJoystickCC < 0 ||
-        abs(testValue - lastJoystickCC) >= 1) {
+    // Convert ADC 12-bit to MIDI Pitch Bend 14-bit
+    int pitchValue = (int)(
+        ((uint32_t)raw * 16383UL + 2047UL) / 4095UL
+    );
 
-        sendControlChange(16, (uint8_t)testValue);
-        lastJoystickCC = testValue;
+    pitchValue = constrain(
+        pitchValue,
+        PITCH_MIN,
+        PITCH_MAX
+    );
+
+    // Send initial value
+    if (lastPitchBend < 0) {
+
+        sendPitchBend(pitchValue);
+        lastPitchBend = pitchValue;
+        return;
+    }
+
+    // Ignore very small ADC fluctuations
+    if (abs(pitchValue - lastPitchBend) >=
+        PITCH_CHANGE_THRESHOLD) {
+
+        sendPitchBend(pitchValue);
+
+        lastPitchBend = pitchValue;
     }
 }
 
@@ -251,13 +317,19 @@ void scanPitchX() {
 // ==================================================
 
 void scanPotentiometer() {
+
     int raw = readAnalogAverage(POT_PIN, 16);
 
     filteredPot +=
         ((float)raw - filteredPot) * 0.30f;
 
     float normalized = filteredPot / 4095.0f;
-    normalized = constrain(normalized, 0.0f, 1.0f);
+
+    normalized = constrain(
+        normalized,
+        0.0f,
+        1.0f
+    );
 
     if (POT_INVERT) {
         normalized = 1.0f - normalized;
@@ -286,6 +358,7 @@ void scanPotentiometer() {
 // ==================================================
 
 void updateUSBLED() {
+
     digitalWrite(
         USB_LED_PIN,
         USB_Running() ? HIGH : LOW
@@ -297,6 +370,7 @@ void updateUSBLED() {
 // ==================================================
 
 void setup() {
+
     pinMode(USB_LED_PIN, OUTPUT);
     digitalWrite(USB_LED_PIN, LOW);
 
@@ -309,6 +383,7 @@ void setup() {
     USB_Begin();
 
     while (!USB_Running()) {
+
         digitalWrite(USB_LED_PIN, LOW);
         delay(5);
     }
@@ -316,10 +391,11 @@ void setup() {
     setupMatrix();
 
     int initialPot = readAnalogAverage(POT_PIN, 16);
+
     filteredPot = (float)initialPot;
 
     lastPotValue = -1;
-    lastJoystickCC = -1;
+    lastPitchBend = -1;
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
@@ -329,6 +405,7 @@ void setup() {
 // ==================================================
 
 void loop() {
+
     midiEventPacket_t packet;
 
     do {
@@ -336,13 +413,17 @@ void loop() {
     } while (packet.header != 0);
 
     scanKeyboard();
+
     scanPanelButtons();
 
     scanPitchX();
+
     scanPotentiometer();
 
     if (midiDirty) {
+
         MidiUSB.flush();
+
         midiDirty = false;
     }
 
