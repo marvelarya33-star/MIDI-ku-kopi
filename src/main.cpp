@@ -8,7 +8,7 @@
 // ==================================================
 // MIDI-ku-Kopi
 // Angelet XTS690 - STM32F103C8T6
-// 61 KEY + PANEL + USB LED + PITCH BEND + VOLUME
+// TEST JOYSTICK PB1 VIA MIDI CC16
 // ==================================================
 
 // KEY MATRIX
@@ -32,9 +32,7 @@ const uint32_t panelColPins[8] = {
 const uint32_t USB_LED_PIN = PA7;
 
 // JOYSTICK
-const uint32_t PITCH_X_PIN = PB1; // VRx
-const bool PITCH_INVERT = false;
-const int PITCH_DEADBAND = 35;
+const uint32_t PITCH_X_PIN = PB1;
 
 // VOLUME
 const uint32_t POT_PIN = PA5;
@@ -59,10 +57,8 @@ uint8_t panelDebounce[8][8] = {};
 bool panelState[8][8] = {};
 bool panelToggleState[8][8] = {};
 
-int lastPitchValue = -1;
+int lastJoystickCC = -1;
 int lastPotValue = -1;
-
-int pitchCenterRaw = 2048;
 
 float filteredPot = 0.0f;
 bool midiDirty = false;
@@ -105,20 +101,6 @@ void sendControlChange(uint8_t cc, uint8_t value) {
         (uint8_t)(0xB0 | MIDI_CHANNEL),
         cc,
         value
-    };
-
-    MidiUSB.sendMIDI(packet);
-    midiDirty = true;
-}
-
-void sendPitchBend(uint16_t value) {
-    value = constrain(value, 0, 16383);
-
-    midiEventPacket_t packet = {
-        0x0E,
-        (uint8_t)(0xE0 | MIDI_CHANNEL),
-        (uint8_t)(value & 0x7F),
-        (uint8_t)((value >> 7) & 0x7F)
     };
 
     MidiUSB.sendMIDI(packet);
@@ -247,46 +229,20 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 }
 
 // ==================================================
-// PITCH BEND - CENTER CALIBRATION
+// JOYSTICK PB1 - TEST CC16
 // ==================================================
 
-void calibratePitchCenter() {
-    delay(300);
-
-    pitchCenterRaw = readAnalogAverage(PITCH_X_PIN, 64);
-    pitchCenterRaw = constrain(pitchCenterRaw, 100, 3995);
-
-    lastPitchValue = 8192;
-    sendPitchBend(8192);
-}
-
 void scanPitchX() {
-    int raw = readAnalogAverage(PITCH_X_PIN, 12);
+    int raw = readAnalogAverage(PITCH_X_PIN, 20);
 
-    int pitchValue = 8192;
+    int testValue = map(raw, 0, 4095, 0, 127);
+    testValue = constrain(testValue, 0, 127);
 
-    int lowLimit = pitchCenterRaw - PITCH_DEADBAND;
-    int highLimit = pitchCenterRaw + PITCH_DEADBAND;
+    if (lastJoystickCC < 0 ||
+        abs(testValue - lastJoystickCC) >= 1) {
 
-    if (raw < lowLimit) {
-        int denominator = max(1, lowLimit);
-        pitchValue = map(raw, 0, denominator, 0, 8192);
-    }
-    else if (raw > highLimit) {
-        int denominator = max(1, 4095 - highLimit);
-        pitchValue = 8192 +
-            map(raw - highLimit, 0, denominator, 0, 8191);
-    }
-
-    pitchValue = constrain(pitchValue, 0, 16383);
-
-    if (PITCH_INVERT) {
-        pitchValue = 16383 - pitchValue;
-    }
-
-    if (abs(pitchValue - lastPitchValue) >= 8) {
-        sendPitchBend((uint16_t)pitchValue);
-        lastPitchValue = pitchValue;
+        sendControlChange(16, (uint8_t)testValue);
+        lastJoystickCC = testValue;
     }
 }
 
@@ -363,11 +319,7 @@ void setup() {
     filteredPot = (float)initialPot;
 
     lastPotValue = -1;
-
-    calibratePitchCenter();
-
-    MidiUSB.flush();
-    midiDirty = false;
+    lastJoystickCC = -1;
 
     digitalWrite(USB_LED_PIN, HIGH);
 }
